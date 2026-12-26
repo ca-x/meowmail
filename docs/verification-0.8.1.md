@@ -1,4 +1,6 @@
-# 妙邮 v0.8.0 实测记录
+# 妙邮 v0.8.1 实测记录
+
+v0.8.0 在模拟 Gmail 登录时出现 IMAP 握手超时，安装包和镜像发布已取消。正式版本为 **v0.8.1**，修正了 XOAUTH2 处理欢迎消息的顺序。下面的初次性能对比保留实测时版本号；此修复未改动索引或列表查询。收发及回写用 v0.8.1 重测。
 
 ## 6 万封邮件：列表和搜索
 
@@ -54,14 +56,33 @@ JMAP Email/set
 
 - 本地指妙邮主机的硬盘。邮件服务断开时，浏览器仍需能访问妙邮主机。开启账户自动同步后同步整个 **INBOX**，不是所有远端文件夹。
 - 回写只覆盖已读和星标。POP3 标记只存本地，所以三封邮件对应两条待回写记录。发送、删除不会在后台自动重放。
-- Google、Microsoft 走到了授权地址生成、PKCE S256、取消返回 303 和重复使用 state 返回 403。未使用真实云端账户完成授权、收发。Exchange 指 Microsoft Graph 的 Exchange Online，不含本地 EWS。JMAP 发信走 SMTP。[完整协议边界](../README.md#收发范围)。
+- Exchange 指 Microsoft Graph 的 Exchange Online，不含本地 EWS。JMAP 发信走 SMTP。[完整协议边界](../README.md#收发范围)。
+
+## Google / Microsoft 授权：测试替身与真实服务的区别
+
+1. 测试实例生成 Google、Microsoft 的授权地址，使用 PKCE S256；取消后返回 303，同一 state 再次使用返回 403。
+2. 在**独立测试副本**中把令牌、用户资料、邮件端点改为本机 TLS 测试服务，使用虚拟账户。测试服务校验 PKCE、刷新令牌轮换、Gmail IMAP / SMTP 的 XOAUTH2、Graph 分页、原始邮件下载、标记 PATCH 与 `sendMail` 请求。未使用真实服务商账号，不能证明云端配置、租户策略或投递成功。
+3. 旧握手未先消费 IMAP 的 `* OK` 欢迎消息，等不到 SASL 交换结束。修复后，隐式 TLS 仅读取一次欢迎消息，STARTTLS 不重复读取；收到 `* BYE` 会在发出认证前退出。回归测试在 `src/mail/imap.rs`。
+
+```text
+gmail mock OAuth callback/reuse [303, 403]
+gmail newly stored [1, 0]
+gmail submission OK
+exchange mock OAuth callback/reuse [303, 403]
+exchange newly stored [2, 0]
+exchange submission OK
+offline flags queued 3
+pending after service restart and replay: 0
+3/3 flags verified after remote pull; rotated tokens survive restart
+simulated Gmail and Graph PASS
+```
 
 ## 浏览器与自动化检查
 
 Chromium 访问真实 API：登录、列表从 120 封加载至 240 封、查询并查看正文、从邮件创建带截止日的待办并勾选、查看日历、识别 iCloud、打开测试 PST 并按纯文本显示脚本样例。1440 px 桌面和 390 px 手机视口未出现横向溢出。PST 为只读预览，不导入邮箱或附件。
 
-- Rust：`cargo test --locked` 80 项通过；`cargo fmt`、`cargo clippy --locked --all-targets --all-features -- -D warnings` 通过。
-- Web：Vitest 6 个文件、58 项通过；TypeScript 检查与生产构建通过。npm audit 报告 0 个已知漏洞，627 个包通过注册表签名验证。
+- Rust：`cargo test --locked` 82 项通过；`cargo fmt`、`cargo clippy --locked --all-targets --all-features -- -D warnings` 通过。
+- Web：Vitest 与多组 Rust 编译同时运行时有 3 项超时；按文件串行重跑 6 个文件、58 项全部通过；TypeScript 检查与生产构建通过。npm audit 报告 0 个已知漏洞，627 个包通过注册表签名验证。
 
 | 收件箱 | 添加账户 |
 | --- | --- |

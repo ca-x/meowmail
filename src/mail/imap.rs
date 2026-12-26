@@ -46,25 +46,41 @@ pub async fn connect_session(
         ConnectionSecurity::Tls => tls::wrap(stream, &account.imap.host).await?,
         ConnectionSecurity::Starttls => starttls(stream, &account.imap.host).await?,
     };
-    let client = async_imap::Client::new(stream);
     if account.protocol.oauth() {
-        struct Bearer(Option<String>);
-        impl async_imap::Authenticator for Bearer {
-            type Response = String;
-            fn process(&mut self, _: &[u8]) -> String {
-                self.0.take().unwrap_or_default()
-            }
-        }
-        let auth = Bearer(Some(super::xoauth2(account, secrets)));
-        return client
-            .authenticate("XOAUTH2", auth)
-            .await
-            .map_err(|_| anyhow!("IMAP authentication failed"));
+        return authenticate_xoauth2(
+            stream,
+            account.imap.security,
+            super::xoauth2(account, secrets),
+        )
+        .await;
     }
-    client
+    async_imap::Client::new(stream)
         .login(&account.username, secrets.password.expose_secret())
         .await
         .map_err(|(error, _)| anyhow!("IMAP authentication failed: {error}"))
+}
+
+async fn authenticate_xoauth2(
+    mut stream: BoxStream,
+    security: ConnectionSecurity,
+    payload: String,
+) -> Result<Session<BoxStream>> {
+    // async-imap expects the first response to AUTHENTICATE to be a continuation.
+    // STARTTLS already consumed the greeting before upgrading the socket.
+    if security == ConnectionSecurity::Tls {
+        expect_greeting(&mut stream).await?;
+    }
+    struct Bearer(Option<String>);
+    impl async_imap::Authenticator for Bearer {
+        type Response = String;
+        fn process(&mut self, _: &[u8]) -> String {
+            self.0.take().unwrap_or_default()
+        }
+    }
+    async_imap::Client::new(stream)
+        .authenticate("XOAUTH2", Bearer(Some(payload)))
+        .await
+        .map_err(|_| anyhow!("IMAP authentication failed"))
 }
 
 pub async fn delete_uid_set(session: &mut Session<BoxStream>, uid_set: &str) -> Result<()> {
@@ -92,11 +108,19 @@ pub async fn delete_uid_set(session: &mut Session<BoxStream>, uid_set: &str) -> 
     Ok(())
 }
 
-async fn starttls(mut stream: BoxStream, host: &str) -> Result<BoxStream> {
-    let greeting = read_line(&mut stream, 16 * 1024).await?;
-    if !greeting.starts_with(b"*") {
+async fn expect_greeting(stream: &mut BoxStream) -> Result<()> {
+    let greeting = read_line(stream, 16 * 1024).await?;
+    let status = greeting
+        .strip_prefix(b"* ")
+        .and_then(|line| line.split(u8::is_ascii_whitespace).next());
+    if !status.is_some_and(|value| value.eq_ignore_ascii_case(b"OK")) {
         bail!("IMAP server returned an invalid greeting");
     }
+    Ok(())
+}
+
+async fn starttls(mut stream: BoxStream, host: &str) -> Result<BoxStream> {
+    expect_greeting(&mut stream).await?;
     stream.write_all(b"a0 STARTTLS\r\n").await?;
     loop {
         let line = read_line(&mut stream, 16 * 1024).await?;
@@ -160,9 +184,56 @@ pub async fn update_flags(
 }
 
 #[cfg(test)]
-mod flag_tests {
+mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, BufReader};
+
+    #[tokio::test]
+    async fn xoauth2_consumes_the_greeting_exactly_once() {
+        for security in [ConnectionSecurity::Tls, ConnectionSecurity::Starttls] {
+            let (client, server) = tokio::io::duplex(4096);
+            let peer = async {
+                let mut server = BufReader::new(server);
+                if security == ConnectionSecurity::Tls {
+                    server.write_all(b"* OK Gimap ready\r\n").await.unwrap();
+                }
+                let mut command = String::new();
+                server.read_line(&mut command).await.unwrap();
+                let (tag, body) = command.trim_end().split_once(' ').unwrap();
+                assert_eq!(body, "AUTHENTICATE XOAUTH2");
+                server.write_all(b"+ \r\n").await.unwrap();
+                let mut reply = String::new();
+                server.read_line(&mut reply).await.unwrap();
+                assert_eq!(reply, "dGVzdA==\r\n");
+                server
+                    .write_all(format!("{tag} OK accepted\r\n").as_bytes())
+                    .await
+                    .unwrap();
+            };
+            let auth = authenticate_xoauth2(Box::new(client), security, "test".into());
+            timeout(Duration::from_secs(2), async {
+                let (result, ()) = tokio::join!(auth, peer);
+                result.unwrap();
+            })
+            .await
+            .expect("XOAUTH2 handshake stalled");
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_bye_before_sending_authentication() {
+        let (client, mut server) = tokio::io::duplex(4096);
+        server.write_all(b"* BYE unavailable\r\n").await.unwrap();
+        server.shutdown().await.unwrap();
+        assert!(
+            authenticate_xoauth2(Box::new(client), ConnectionSecurity::Tls, "test".into())
+                .await
+                .is_err()
+        );
+        let mut sent = Vec::new();
+        server.read_to_end(&mut sent).await.unwrap();
+        assert!(sent.is_empty());
+    }
 
     #[tokio::test]
     async fn writes_read_and_star_flags_without_replacing_other_flags() {
