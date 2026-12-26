@@ -17,7 +17,25 @@ export interface PublicProxyConfig {
   hasPassword: boolean
 }
 
-export interface MailAccount {
+export interface Todo {
+  id: string
+  title: string
+  due: string | null
+  messageId: string | null
+  done: boolean
+}
+
+export interface PstArchive {
+  truncated: boolean
+  messages: Array<{ folder: string; subject: string; sender: string; body: string }>
+}
+
+interface MailTransport {
+  protocol?: "imap" | "pop3" | "jmap" | "gmail" | "exchange"
+  autoSync?: boolean
+}
+
+export interface MailAccount extends MailTransport {
   id: string
   displayName: string
   email: string
@@ -33,7 +51,7 @@ export interface MailAccount {
   hasPassword: boolean
 }
 
-export interface AccountInput {
+export interface AccountInput extends MailTransport {
   displayName: string
   email: string
   username: string

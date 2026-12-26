@@ -21,6 +21,7 @@ use super::{
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .merge(super::oauth::routes())
         .route("/accounts", get(list).post(create))
         .route("/accounts/test", post(test_draft))
         .route("/accounts/{id}", patch(update).delete(remove))
@@ -54,6 +55,9 @@ async fn create(
     mutation: MutationSession,
     Json(input): Json<AccountInput>,
 ) -> Result<Json<MailAccount>, AppError> {
+    if input.protocol.oauth() {
+        return Err(AppError::Validation("use OAuth sign-in".into()));
+    }
     Ok(Json(
         repository(&state).create(mutation.0.user_id, input).await?,
     ))
@@ -109,6 +113,9 @@ async fn test_draft(
     Json(mut input): Json<AccountInput>,
 ) -> Result<Json<ConnectionTestResponse>, AppError> {
     input.validate(true)?;
+    if input.protocol.oauth() {
+        return Err(AppError::Validation("use OAuth sign-in".into()));
+    }
     let password = SecretString::from(input.password.take().expect("validated password exists"));
     let proxy_password = input
         .proxy
@@ -125,6 +132,8 @@ async fn test_draft(
     };
     let account = MailAccount {
         id: Uuid::nil(),
+        protocol: input.protocol,
+        auto_sync: input.auto_sync,
         display_name: input.display_name,
         email: input.email,
         username: input.username,
@@ -160,13 +169,27 @@ async fn test_connection(
     secrets: AccountSecrets,
     proxy: ProxyConfig,
 ) -> Result<Json<ConnectionTestResponse>, AppError> {
-    let imap = mail::test_imap(&account, &secrets, &proxy).await;
-    let smtp = mail::test_smtp(&account, &secrets, &proxy).await;
-    if let Err(error) = &imap {
-        tracing::warn!(account_id = %account.id, protocol = "imap", error = %error, "mail connection test failed");
-    }
-    if let Err(error) = &smtp {
-        tracing::warn!(account_id = %account.id, protocol = "smtp", error = %error, "mail connection test failed");
+    let incoming = async {
+        if account.protocol.imap() {
+            return mail::test_imap(&account, &secrets, &proxy).await;
+        }
+        let mut remote = mail::remote::Inbox::connect(&account, &secrets, &proxy).await?;
+        remote.list(Some(1)).await?;
+        remote.finish().await
+    };
+    let outgoing = async {
+        if account.protocol == super::Protocol::Exchange {
+            return Ok(());
+        }
+        mail::test_smtp(&account, &secrets, &proxy).await
+    };
+    let (imap, mut smtp) = tokio::join!(
+        tokio::time::timeout(std::time::Duration::from_secs(25), incoming),
+        outgoing
+    );
+    let imap = imap.unwrap_or_else(|_| Err(anyhow::anyhow!("connection timed out")));
+    if account.protocol == super::Protocol::Exchange && imap.is_err() {
+        smtp = Err(anyhow::anyhow!("Exchange authentication failed"));
     }
     let response = ConnectionTestResponse {
         imap: imap.is_ok(),
@@ -191,19 +214,15 @@ struct ConnectionTestResponse {
 }
 
 fn connection_error_summary(error: anyhow::Error) -> String {
-    error
-        .chain()
-        .map(ToString::to_string)
-        .find(|message| {
-            let lower = message.to_ascii_lowercase();
-            lower.contains("proxy")
-                || lower.contains("tls")
-                || lower.contains("authentication")
-                || lower.contains("timed out")
-                || lower.contains("connection")
-        })
-        .unwrap_or_else(|| "connection test failed".to_owned())
-        .chars()
-        .take(220)
-        .collect()
+    for category in ["authentication", "proxy", "TLS", "timed out", "connection"] {
+        if error.chain().any(|cause| {
+            cause
+                .to_string()
+                .to_ascii_lowercase()
+                .contains(&category.to_ascii_lowercase())
+        }) {
+            return category.into();
+        }
+    }
+    "connection test failed".into()
 }

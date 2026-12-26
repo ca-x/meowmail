@@ -539,6 +539,9 @@ async fn delete_email_inner(
         message.summary.uid_validity,
         mailbox.uid_validity.map(i64::from),
     )?;
+    if message.summary.uid <= 0 {
+        return Err(AppError::Conflict);
+    }
     let uid = message.summary.uid.to_string();
     let fetched = session
         .uid_fetch(&uid, "UID")

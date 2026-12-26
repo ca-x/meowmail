@@ -117,7 +117,14 @@ async fn changing_imap_identity_clears_cached_messages() {
 
     let mut changed = account("Work", "new-work@example.com", true);
     changed.imap.host = "imap.new.example.com".into();
-    changed.password = None;
+    let mut unsafe_change = changed.clone();
+    unsafe_change.password = None;
+    assert!(
+        accounts
+            .update(owner.id, saved_account.id, unsafe_change)
+            .await
+            .is_err()
+    );
     accounts
         .update(owner.id, saved_account.id, changed)
         .await
@@ -143,6 +150,8 @@ async fn changing_imap_identity_clears_cached_messages() {
 
 fn account(display_name: &str, email: &str, is_default: bool) -> AccountInput {
     AccountInput {
+        protocol: Default::default(),
+        auto_sync: false,
         display_name: display_name.into(),
         email: email.into(),
         username: email.into(),

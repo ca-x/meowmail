@@ -12,7 +12,7 @@ import type { MailFilter } from "./types"
 
 const filters: MailFilter[] = ["inbox", "unread", "starred", "attachments", "sent", "drafts"]
 
-export function MessageColumn({ accounts, activeAccount, filter, searchField, query, onClearSearch, messages, drafts, selectedId, selectedMessageIds, loading, syncing, deleting = false, draftBusyId, preferences, onChooseFilter, onSync, onRefreshDrafts, onAddAccount, onSelect, onToggleStar, onToggleMessageSelection, onClearMessageSelection, onBulkDeleteMessages, onOpenDraft, onDeleteDraft, onSendDraft }: {
+export function MessageColumn({ accounts, activeAccount, filter, searchField, query, onClearSearch, messages, pending, onMore, canSelect, drafts, selectedId, selectedMessageIds, loading, syncing, deleting = false, draftBusyId, preferences, onChooseFilter, onSync, onRefreshDrafts, onAddAccount, onSelect, onToggleStar, onToggleMessageSelection, onClearMessageSelection, onBulkDeleteMessages, onOpenDraft, onDeleteDraft, onSendDraft }: {
   accounts: MailAccount[]
   activeAccount: MailAccount | null
   filter: MailFilter
@@ -20,6 +20,9 @@ export function MessageColumn({ accounts, activeAccount, filter, searchField, qu
   query: string
   onClearSearch: () => void
   messages: MessageSummary[]
+  pending?: number
+  onMore?: () => void
+  canSelect?: (message: MessageSummary) => boolean
   drafts: EmailDraft[]
   selectedId: string | null
   selectedMessageIds: Set<string>
@@ -76,6 +79,7 @@ export function MessageColumn({ accounts, activeAccount, filter, searchField, qu
         </div>}
       </header>
 
+      {Boolean(pending) && <div className="pending-flags" role="status">{t("pendingFlags", { count: pending! })}</div>}
       {searchField && accounts.length > 0 && <div className="message-column-search">{searchField}</div>}
       {accounts.length > 0 && <div className="message-filter-bar">
         <SegmentedControl value={filter} onChange={(value) => onChooseFilter(value as MailFilter)} label={t("mailFilters")} size="sm">
@@ -130,6 +134,8 @@ export function MessageColumn({ accounts, activeAccount, filter, searchField, qu
       ) : (
         <MessageList
           messages={messages}
+          onMore={onMore}
+          canSelect={canSelect}
           query={query}
           onClearSearch={onClearSearch}
           selectedId={selectedId}

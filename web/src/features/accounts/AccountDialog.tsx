@@ -3,8 +3,11 @@ import { Button } from "@astryxdesign/core/Button"
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput"
 import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog"
 import { Layout, LayoutContent, LayoutFooter } from "@astryxdesign/core/Layout"
+import { TextInput } from "@astryxdesign/core/TextInput"
+import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl"
+import { configure, detect, type Provider } from "./providers"
 import { MailPlus, Server, Trash2 } from "lucide-react"
-import { useEffect, useState, type FormEvent } from "react"
+import { useEffect, useRef, useState, type FormEvent } from "react"
 
 import { api } from "../../app/api"
 import type { AccountInput, MailAccount } from "../../app/types"
@@ -22,37 +25,9 @@ interface Props {
   onDeleted: () => void
 }
 
-type AccountPreset = "gmail" | "outlook" | "qq" | "netease163" | "tencentExmail" | "aliyunEnterprise" | "custom"
-
-const serverPresets: Record<Exclude<AccountPreset, "custom">, Pick<AccountInput, "imap" | "smtp">> = {
-  gmail: {
-    imap: { host: "imap.gmail.com", port: 993, security: "tls" },
-    smtp: { host: "smtp.gmail.com", port: 465, security: "tls" },
-  },
-  outlook: {
-    imap: { host: "outlook.office365.com", port: 993, security: "tls" },
-    smtp: { host: "smtp.office365.com", port: 587, security: "starttls" },
-  },
-  qq: {
-    imap: { host: "imap.qq.com", port: 993, security: "tls" },
-    smtp: { host: "smtp.qq.com", port: 465, security: "tls" },
-  },
-  netease163: {
-    imap: { host: "imap.163.com", port: 993, security: "tls" },
-    smtp: { host: "smtp.163.com", port: 465, security: "tls" },
-  },
-  tencentExmail: {
-    imap: { host: "imap.exmail.qq.com", port: 993, security: "tls" },
-    smtp: { host: "smtp.exmail.qq.com", port: 465, security: "tls" },
-  },
-  aliyunEnterprise: {
-    imap: { host: "imap.qiye.aliyun.com", port: 993, security: "tls" },
-    smtp: { host: "smtp.qiye.aliyun.com", port: 465, security: "tls" },
-  },
-}
-
 function emptyInput(): AccountInput {
   return {
+    protocol: "imap", autoSync: false,
     displayName: "",
     email: "",
     username: "",
@@ -66,6 +41,7 @@ function emptyInput(): AccountInput {
 
 function fromAccount(account: MailAccount): AccountInput {
   return {
+    protocol: account.protocol ?? "imap", autoSync: account.autoSync ?? false,
     displayName: account.displayName,
     email: account.email,
     username: account.username,
@@ -86,38 +62,65 @@ function fromAccount(account: MailAccount): AccountInput {
 export function AccountDialog({ isOpen = true, account, onClose, onSaved, onDeleted }: Props) {
   const { t } = useI18n()
   const deleteDialog = useImperativeConfirmDialog()
-  const [input, setInput] = useState<AccountInput>(() => account ? fromAccount(account) : emptyInput())
-  const [busy, setBusy] = useState<"save" | "test" | "delete" | null>(null)
+  const [input, applyInput] = useState<AccountInput>(() => account ? fromAccount(account) : emptyInput())
+  const manual = useRef(false)
+  const revision = useRef(0)
+  const [busy, setBusy] = useState<"save" | "test" | "delete" | "oauth" | null>(null)
   const [message, setMessage] = useState<MessageKey | null>(null)
   const [connectionResult, setConnectionResult] = useState<ConnectionTestResponse | null>(null)
 
   useEffect(() => {
     if (!isOpen) return
+    manual.current = Boolean(account)
     setInput(account ? fromAccount(account) : emptyInput())
+  }, [account?.id, isOpen])
+
+  function setInput(next: AccountInput) {
+    revision.current++
     setMessage(null)
     setConnectionResult(null)
-  }, [account, isOpen])
+    applyInput(next)
+  }
 
-  function preset(kind: AccountPreset, displayName: string) {
-    if (kind === "custom") {
-      setInput((value) => ({
-        ...value,
-        imap: { ...value.imap, host: "" },
-        smtp: { ...value.smtp, host: "" },
-      }))
-      return
+  function preset(id?: Provider, displayName?: string) {
+    manual.current = true
+    setInput(configure(input, id, displayName))
+  }
+
+  function identity(next: AccountInput) {
+    if (next.email !== input.email && !manual.current && input.protocol !== "jmap") {
+      const previous = detect(input.email)
+      const autoName = configure({ ...input, displayName: "" }, previous).displayName
+      setInput(configure({ ...next, displayName: next.displayName === autoName ? "" : next.displayName }, detect(next.email)))
+    } else setInput(next)
+  }
+
+  function protocol(value: string) {
+    manual.current = value === "jmap"
+    const next = configure({ ...input, protocol: value as AccountInput["protocol"] }, detect(input.email))
+    if (value === "jmap") {
+      next.imap = { host: "", port: 443, security: "tls" }
+      next.proxy = { kind: "direct" }
     }
-    const servers = serverPresets[kind]
-    setInput((value) => ({
-      ...value,
-      displayName: value.displayName || displayName,
-      imap: { ...servers.imap },
-      smtp: { ...servers.smtp },
-    }))
+    setInput(next)
+  }
+
+  async function authorize(provider: "gmail" | "exchange") {
+    setBusy("oauth")
+    try {
+      const { url } = await api.mailOAuth(provider)
+      window.location.assign(url)
+    } catch {
+      setMessage("mailOAuthUnavailable")
+      setBusy(null)
+    }
   }
 
   async function submit(event: FormEvent) {
     event.preventDefault()
+    if (!isComplete || isBusy) return
+    if (mailboxChanged && !await deleteDialog.confirm({ title: t("accountReset"), description: account!.email,
+      cancelLabel: t("cancel"), actionLabel: t("save"), actionVariant: "destructive" })) return
     setBusy("save")
     setMessage(null)
     try {
@@ -134,17 +137,19 @@ export function AccountDialog({ isOpen = true, account, onClose, onSaved, onDele
   }
 
   async function testConnection() {
+    const attempt = revision.current
     setBusy("test")
     setMessage(null)
     setConnectionResult(null)
     try {
-      const result = account && !input.password && !input.proxy.password
+      const result = account && canUseSaved
         ? await api.testSavedAccount(account.id)
         : await api.testAccount(normalize(input, false))
+      if (attempt !== revision.current) return
       setConnectionResult(result)
-      setMessage(result.imap && result.smtp ? "connectionOk" : "connectionPartial")
+      setMessage(!result.imap || !result.smtp ? "connectionPartial" : input.protocol === "exchange" ? "connectionIncoming" : input.protocol === "imap" ? "connectionOk" : "connectionBoth")
     } catch {
-      setMessage("genericError")
+      if (attempt === revision.current) setMessage("genericError")
     } finally {
       setBusy(null)
     }
@@ -171,7 +176,17 @@ export function AccountDialog({ isOpen = true, account, onClose, onSaved, onDele
   }
 
   const isBusy = Boolean(busy)
-  const isComplete = isAccountInputComplete(input, Boolean(account))
+  const oauth = input.protocol === "gmail" || input.protocol === "exchange"
+  const jmap = input.protocol === "jmap"
+  const changed = (a: AccountInput["imap"], b: AccountInput["imap"]) => a.host !== b.host || a.port !== b.port || a.security !== b.security
+  const mailboxChanged = account && (input.email !== account.email || input.username !== account.username || changed(input.imap, account.imap))
+  const needsPassword = !account || mailboxChanged || changed(input.smtp, account.smtp)
+  const proxyChanged = account && (input.proxy.kind !== account.proxy.kind || (input.proxy.kind !== "direct" &&
+    (input.proxy.host !== account.proxy.host || input.proxy.port !== account.proxy.port || (input.proxy.username || "") !== (account.proxy.username || ""))))
+  const needsProxy = proxyChanged && account?.proxy.hasPassword && input.proxy.kind !== "direct"
+  const canUseSaved = !needsPassword && !proxyChanged && !input.password && !input.proxy.password
+  const isComplete = isAccountInputComplete(input, !needsPassword) && (!needsProxy || Boolean(input.proxy.password))
+  const canTest = canUseSaved || (input.password && (!account?.proxy.hasPassword || input.proxy.kind === "direct" || input.proxy.password))
 
   return (
     <>
@@ -202,41 +217,54 @@ export function AccountDialog({ isOpen = true, account, onClose, onSaved, onDele
             content={
               <LayoutContent className="account-dialog-content" padding={0} isScrollable>
                 <div className="account-dialog-sections">
-                  <section className="account-form-section account-preset-section" aria-label={t("preset")}>
-                    <div className="account-preset-heading">
-                      <strong>{t("preset")}</strong>
-                      <small>{t("presetDescription")}</small>
+                  {!account && <section className="account-form-section account-preset-section" aria-label={t("preset")}>
+                    <div className="account-oauth">
+                      <Button label={t("loginGoogle")} variant="secondary" isDisabled={isBusy} onClick={() => void authorize("gmail")} />
+                      <Button label={t("loginMicrosoft")} variant="secondary" isDisabled={isBusy} onClick={() => void authorize("exchange")} />
                     </div>
-                    <div className="account-preset-row">
-                      <Button label="Gmail" variant="secondary" size="sm" onClick={() => preset("gmail", "Gmail")} />
-                      <Button label="Outlook" variant="secondary" size="sm" onClick={() => preset("outlook", "Outlook")} />
-                      <Button label={t("providerQqMail")} variant="secondary" size="sm" onClick={() => preset("qq", t("providerQqMail"))} />
-                      <Button label={t("provider163Mail")} variant="secondary" size="sm" onClick={() => preset("netease163", t("provider163Mail"))} />
-                      <Button label={t("providerTencentExmail")} variant="secondary" size="sm" onClick={() => preset("tencentExmail", t("providerTencentExmail"))} />
-                      <Button label={t("providerAliyunMail")} variant="secondary" size="sm" onClick={() => preset("aliyunEnterprise", t("providerAliyunMail"))} />
-                      <Button label={t("custom")} icon={<Server aria-hidden="true" />} variant="secondary" size="sm" onClick={() => preset("custom", t("custom"))} />
-                    </div>
-                  </section>
-
-                  <AccountIdentityFields input={input} isEditing={Boolean(account)} onChange={setInput} />
+                    {message === "mailOAuthUnavailable" && <p role="alert">{t(message)}</p>}
+                    <SegmentedControl label={t("accountProtocol")} value={input.protocol ?? "imap"} onChange={protocol}>
+                      <SegmentedControlItem label="IMAP" value="imap" />
+                      <SegmentedControlItem label="POP3" value="pop3" />
+                      <SegmentedControlItem label="JMAP" value="jmap" />
+                    </SegmentedControl>
+                    {!jmap && <div className="account-preset-row">
+                      {([ ["gmail", "Gmail"], ["outlook", "Outlook"], ["qq", t("providerQqMail")], ["netease", t("provider163Mail")], ["tencent", t("providerTencentExmail")], ["aliyun", t("providerAliyunMail")] ] as const)
+                        .map(([id, name]) => <Button key={id} label={name} variant="secondary" size="sm" onClick={() => preset(id, name)} />)}
+                      <Button label={t("custom")} icon={<Server aria-hidden="true" />} variant="secondary" size="sm" onClick={() => preset()} />
+                    </div>}
+                    <small>{t(jmap ? "jmapHelp" : input.protocol === "pop3" ? "popHelp" : "accountDetect")}</small>
+                  </section>}
+                  {oauth ? <section className="account-form-section">
+                    <p>{input.protocol === "exchange" ? "Exchange Online" : "Gmail"} · {input.email}</p>
+                    <TextInput label={t("displayName")} value={input.displayName} onChange={(displayName) => setInput({ ...input, displayName })} />
+                  </section> : <>
+                  <AccountIdentityFields input={input} isEditing={!needsPassword} onChange={identity} />
                   {input.imap.host.trim().toLowerCase() === "imap.gmail.com" && (
                     <section className="account-form-section">
                       <p>{t("gmailAppPasswordHelp")}</p>
                       <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer">{t("gmailCreateAppPassword")}</a>
                     </section>
                   )}
-                  <AccountServerSettings input={input} onChange={setInput} />
-                  <AccountProxySettings input={input} onChange={setInput} />
+                  <AccountServerSettings input={input} onChange={(next) => { manual.current = true; setInput(next) }} />
+                  {!jmap && <details className="account-proxy-details" open={input.proxy.kind !== "direct" || undefined}>
+                    <summary>{t("proxy")}</summary>
+                    <AccountProxySettings input={input} onChange={setInput} />
+                  </details>}
+                  {account && ((needsPassword && !input.password) || (needsProxy && !input.proxy.password)) && <p className="account-form-section" role="status">{t("mailServerChanged")}</p>}
+                  </>}
 
                   <section className="account-form-section account-default-section">
+                    <CheckboxInput label={t("autoSync")} value={Boolean(input.autoSync)} onChange={(autoSync) => setInput({ ...input, autoSync })} />
+                    <small>{t("autoSyncHint")}</small>
                     <CheckboxInput label={t("defaultAccount")} value={input.isDefault} onChange={(isDefault) => setInput({ ...input, isDefault })} />
                   </section>
 
-                  {message && (
+                  {message && message !== "mailOAuthUnavailable" && (
                     <Banner
-                      status={message === "connectionOk" ? "success" : message === "connectionPartial" ? "warning" : "error"}
+                      status={message !== "genericError" && message !== "connectionPartial" ? "success" : message === "connectionPartial" ? "warning" : "error"}
                       title={t(message)}
-                      description={connectionResult ? connectionSummary(connectionResult, t) : undefined}
+                      description={connectionResult && message === "connectionPartial" ? connectionSummary(connectionResult, t, input.protocol) : undefined}
                       container="section"
                     />
                   )}
@@ -249,7 +277,7 @@ export function AccountDialog({ isOpen = true, account, onClose, onSaved, onDele
                   {account && <Button label={t("delete")} icon={<Trash2 aria-hidden="true" />} variant="destructive" isDisabled={isBusy} onClick={() => void requestDelete()} />}
                 </span>
                 <span className="account-dialog-actions">
-                  <Button label={busy === "test" ? t("testing") : t("testConnection")} variant="secondary" size="lg" isLoading={busy === "test"} isDisabled={isBusy || !isComplete} onClick={() => void testConnection()} />
+                  <Button label={busy === "test" ? t("testing") : t("testConnection")} variant="secondary" size="lg" isLoading={busy === "test"} isDisabled={isBusy || !isComplete || !canTest} onClick={() => void testConnection()} />
                   <Button label={busy === "save" ? t("saving") : t("save")} variant="primary" size="lg" type="submit" isLoading={busy === "save"} isDisabled={isBusy || !isComplete} />
                 </span>
               </LayoutFooter>
@@ -284,10 +312,11 @@ function isValidPort(port: number | null | undefined) {
   return typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65_535
 }
 
-function connectionSummary(result: ConnectionTestResponse, t: (key: MessageKey, values?: Record<string, string | number>) => string) {
+function connectionSummary(result: ConnectionTestResponse, t: (key: MessageKey, values?: Record<string, string | number>) => string, protocol: AccountInput["protocol"]) {
   const lines = [
-    `${t("imapServer")}: ${result.imap ? t("connectionPassed") : result.imapError || t("connectionFailed")}`,
+    `${protocol === "exchange" ? "Exchange Online" : protocol === "pop3" || protocol === "jmap" ? protocol.toUpperCase() : t("imapServer")}: ${result.imap ? t("connectionPassed") : result.imapError || t("connectionFailed")}`,
     `${t("smtpServer")}: ${result.smtp ? t("connectionPassed") : result.smtpError || t("connectionFailed")}`,
   ]
+  if (protocol === "exchange") return lines[0]
   return lines.join("\n")
 }

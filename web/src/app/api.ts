@@ -1,5 +1,7 @@
 import type {
   AccountInput,
+  Todo,
+  PstArchive,
   AiProvider,
   AiProviderInput,
   AiTextResponse,
@@ -141,6 +143,19 @@ export const api = {
       body: file,
     }),
   removeAvatar: () => request<PublicUser>("/api/v1/users/me/avatar", { method: "DELETE" }),
+  todos: () => request<Todo[]>("/api/v1/todos"),
+  addTodo: (title: string, due?: string, messageId?: string) =>
+    request<void>("/api/v1/todos", { method: "POST", body: JSON.stringify({ title, due, messageId }) }),
+  checkTodo: (id: string, done: boolean) =>
+    request<void>(`/api/v1/todos/${id}`, { method: "PATCH", body: JSON.stringify({ done }) }),
+  removeTodo: (id: string) => request<void>(`/api/v1/todos/${id}`, { method: "DELETE" }),
+  openPst: (file: File, signal: AbortSignal) => request<PstArchive>("/api/v1/pst", {
+    method: "POST", body: file, headers: { "content-type": "application/octet-stream" }, signal,
+  }),
+  mailOAuth: (provider: "gmail" | "exchange") =>
+    request<{ url: string }>(`/api/v1/mail-oauth/${provider}`, { method: "POST" }),
+  mailStatus: (accountId: string | null) =>
+    request<{ unread: number; pending: number }>(`/api/v1/mail-status${accountId ? `?accountId=${encodeURIComponent(accountId)}` : ""}`),
   accounts: () => request<MailAccount[]>("/api/v1/accounts"),
   createAccount: (input: AccountInput) =>
     request<MailAccount>("/api/v1/accounts", { method: "POST", body: JSON.stringify(input) }),
@@ -168,14 +183,14 @@ export const api = {
     }),
   messages: (params: URLSearchParams, signal?: AbortSignal) =>
     request<MessageSummary[]>(`/api/v1/messages?${params.toString()}`, { signal }),
-  message: (id: string) => request<MessageDetail>(`/api/v1/messages/${id}`),
+  message: (id: string, signal?: AbortSignal) => request<MessageDetail>(`/api/v1/messages/${id}`, { signal }),
   refreshMessage: (id: string) =>
     request<MessageDetail>(`/api/v1/messages/${id}/refresh`, { method: "POST" }),
-  messageThread: (id: string) => request<MessageDetail[]>(`/api/v1/messages/${id}/thread`),
+  messageThread: (id: string, signal?: AbortSignal) => request<MessageDetail[]>(`/api/v1/messages/${id}/thread`, { signal }),
   attachmentUrl: (messageId: string, attachmentId: string, download = false) =>
     `/api/v1/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}${download ? "?download=true" : ""}`,
   updateMessage: (id: string, update: { isRead?: boolean; isStarred?: boolean }) =>
-    request<MessageSummary>(`/api/v1/messages/${id}`, {
+    request<MessageSummary>(`/api/v1/messages/${id}/local`, {
       method: "PATCH",
       body: JSON.stringify(update),
     }),

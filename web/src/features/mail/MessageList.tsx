@@ -13,8 +13,10 @@ import { defaultMailPreferences } from "../../app/mailPreferences"
 import type { MailPreferences, MessageSummary } from "../../app/types"
 import { useI18n } from "../../i18n/I18nProvider"
 
-export function MessageList({ messages, query = "", onClearSearch, selectedId, selectedIds = new Set(), loading, preferences = defaultMailPreferences, selectionDisabled = false, onSelect, onToggleStar, onToggleSelection }: {
+export function MessageList({ messages, onMore, canSelect, query = "", onClearSearch, selectedId, selectedIds = new Set(), loading, preferences = defaultMailPreferences, selectionDisabled = false, onSelect, onToggleStar, onToggleSelection }: {
   messages: MessageSummary[]
+  onMore?: () => void
+  canSelect?: (message: MessageSummary) => boolean
   query?: string
   onClearSearch?: () => void
   selectedId: string | null
@@ -110,7 +112,7 @@ export function MessageList({ messages, query = "", onClearSearch, selectedId, s
                     label={t("selectMessage")}
                     isLabelHidden
                     value={isChecked}
-                    isDisabled={selectionDisabled}
+                    isDisabled={selectionDisabled || (canSelect && !canSelect(message))}
                     onChange={(checked) => onToggleSelection?.(message.id, checked)}
                     onClick={(event) => event.stopPropagation()}
                     onKeyDown={(event) => event.stopPropagation()}
@@ -159,6 +161,7 @@ export function MessageList({ messages, query = "", onClearSearch, selectedId, s
           )
         })}
       </List>
+      {onMore && <Button label={t("mailMore")} variant="ghost" width="100%" onClick={onMore} />}
     </div>
   )
 }

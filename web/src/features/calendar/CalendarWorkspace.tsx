@@ -32,7 +32,7 @@ import { calendarCellFeaturePriority, calendarFeatureLabels, defaultCalendarFeat
 
 const defaultPreferences: CalendarPreferences = { enabledFeatures: defaultCalendarFeatures }
 
-type WorkspaceEventKind = "caldav" | "local" | "scheduled"
+type WorkspaceEventKind = "task" | "caldav" | "local" | "scheduled"
 
 interface WorkspaceEvent {
   key: string
@@ -64,9 +64,11 @@ interface VisibleRange {
   end: Date
 }
 
-export function CalendarWorkspace({ revision, drafts, onOpenDraft, onOpenSettings }: {
+export function CalendarWorkspace({ revision, drafts, tasks, onOpenTasks, onOpenDraft, onOpenSettings }: {
   revision: number
   drafts: EmailDraft[]
+  tasks: import("../../app/types").Todo[]
+  onOpenTasks: () => void
   onOpenDraft: (draft: EmailDraft) => void
   onOpenSettings: () => void
 }) {
@@ -193,8 +195,15 @@ export function CalendarWorkspace({ revision, drafts, onOpenDraft, onOpenSetting
         sourceLabel: t("scheduledMail"),
         draft,
       }))
-    return [...synced, ...local, ...scheduled]
-  }, [calendarEvents, calendars, drafts, localEvents, t])
+    const due = tasks.flatMap((task): WorkspaceEvent[] => {
+      if (task.done || !task.due) return []
+      const { start, end } = dayTimestampBounds(task.due)
+      return [{ key: `task:${task.id}`, id: task.id, kind: "task", summary: task.title,
+        description: "", location: "", startsAt: start, endsAt: end, allDay: true,
+        color: "var(--accent)", sourceLabel: t("todoPanel") }]
+    })
+    return [...synced, ...local, ...scheduled, ...due]
+  }, [calendarEvents, calendars, drafts, localEvents, t, tasks])
 
   const fullCalendarEvents = useMemo<EventInput[]>(() => workspaceEvents.map((event) => ({
     id: event.key,
@@ -232,6 +241,7 @@ export function CalendarWorkspace({ revision, drafts, onOpenDraft, onOpenSetting
     const event = workspaceEvents.find((item) => item.key === value.event.id)
     if (!event) return
     setSelectedDate(toISODate(new Date(event.startsAt * 1000)))
+    if (event.kind === "task") return onOpenTasks()
     if (event.kind === "scheduled" && event.draft) {
       onOpenDraft(event.draft)
       return
@@ -546,8 +556,10 @@ function eventInput(editor: LocalEventEditor): LocalCalendarEventInput | null {
 }
 
 function dayTimestampBounds(date: string) {
-  const start = new Date(`${date}T00:00:00`).getTime() / 1000
-  return { start, end: start + 86_400 }
+  const midnight = new Date(`${date}T00:00:00`)
+  const start = midnight.getTime() / 1000
+  midnight.setDate(midnight.getDate() + 1)
+  return { start, end: midnight.getTime() / 1000 }
 }
 
 function formatEventRange(event: WorkspaceEvent, locale: string) {

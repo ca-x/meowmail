@@ -1,0 +1,71 @@
+# 妙邮 v0.8.0 实测记录
+
+## 6 万封邮件：列表和搜索
+
+在同一台 Linux 主机，用 v0.7.6 建库，备份后交给 v0.8.0 自动迁移。两边均为 Rust 开发构建，使用同一组模拟邮件：一个用户、一个账户、五组循环的中文主题，每封正文附加 1,700 个空格，每 10,000 封有一封只在正文中包含“冬日咖啡”。这是一组稀疏筛选用例，不代表所有邮件的分布。
+
+登录后经回环 HTTP 连接请求 `GET /api/v1/messages?folder=INBOX&limit=120`，依次追加下列参数。每项请求 15 次，舍弃前 2 次，取其余 13 次的中位耗时。**不包括远端收信或首次建索引的时间**。
+
+| 请求 | v0.7.6 | v0.8.0 | 返回封数（旧 → 新） |
+| --- | ---: | ---: | ---: |
+| 收件箱首页 | 10.74 ms | 6.86 ms | 120 → 120 |
+| `starred=true` | 133.86 ms | 3.72 ms | 39 → 39 |
+| `unread=true` | 124.20 ms | 6.60 ms | 83 → 83 |
+| `hasAttachment=true` | 86.37 ms | 3.04 ms | 26 → 26 |
+| 指定 `accountId` 并筛星标 | 116.46 ms | 3.95 ms | 39 → 39 |
+| `q=冬日咖啡` | 154.56 ms | 2.26 ms | 0 → 6 |
+
+前五项两版最后一次响应的 SHA-256 前 10 位逐项相同：`0da921d220`、`79b91bbfe3`、`f5fc2301cd`、`ea9c3136d9`、`79b91bbfe3`。最后一项新版增加了正文命中，不能当成同结果的性能对比。SQLite 主文件在这组数据上从约 207 MiB 增至 331 MiB；升级前请备份整个数据目录（含 `vault.key`）并为首次索引重建预留空间和时间。
+
+**瓶颈定位**：旧版按时间遍历收件箱再筛星标，实际只有 39 条命中。以下单条 SQL 使用 Python `sqlite3` 只读连接，预热 4 次后取 31 次中位数，两版返回的有序行完全一致。
+
+```sql
+SELECT id, subject, received_at FROM messages
+WHERE user_id = ? AND folder = 'INBOX' AND is_starred = 1
+ORDER BY received_at DESC, rowid DESC LIMIT 120;
+```
+
+```text
+v0.7.6 SEARCH messages USING INDEX idx_messages_user_folder_time  37.009722 ms
+v0.8.0 SEARCH messages USING INDEX idx_starred                     0.025773 ms
+identical, speedup: 1436.0
+```
+
+这里的 1,436 倍仅指上述热缓存 SQL，**星标 HTTP 接口约快 36 倍**，不是整机提速 1,436 倍。
+
+## 断外网、重启、恢复连接
+
+隔离测试实例用临时 CA 信任本机 TLS 邮件服务，未改生产包的信任设置。每个协议取信两次，停止邮件服务后搜索、阅读并反复修改已读和星标，重启妙邮，再恢复邮件服务。等待后台重试并回拉验证。以下为运行输出节选：
+
+```text
+imap sync newly stored [1, 0]
+pop3 sync newly stored [1, 0]
+jmap sync newly stored [1, 0]
+local full text hits: 3
+read+starred 3/3, pending after offline: 2
+read+starred 3/3, pending after restart: 2
+read+starred 3/3, pending after reconnect: 0
+remote round trip + POP local flags preserved
+SMTP DATA received 827 bytes; Bcc absent
+IMAP UID STORE 42 +FLAGS.SILENT (\Seen)
+IMAP UID STORE 42 +FLAGS.SILENT (\Flagged)
+JMAP Email/set
+```
+
+- 本地指妙邮主机的硬盘。邮件服务断开时，浏览器仍需能访问妙邮主机。开启账户自动同步后同步整个 **INBOX**，不是所有远端文件夹。
+- 回写只覆盖已读和星标。POP3 标记只存本地，所以三封邮件对应两条待回写记录。发送、删除不会在后台自动重放。
+- Google、Microsoft 走到了授权地址生成、PKCE S256、取消返回 303 和重复使用 state 返回 403。未使用真实云端账户完成授权、收发。Exchange 指 Microsoft Graph 的 Exchange Online，不含本地 EWS。JMAP 发信走 SMTP。[完整协议边界](../README.md#收发范围)。
+
+## 浏览器与自动化检查
+
+Chromium 访问真实 API：登录、列表从 120 封加载至 240 封、查询并查看正文、从邮件创建带截止日的待办并勾选、查看日历、识别 iCloud、打开测试 PST 并按纯文本显示脚本样例。1440 px 桌面和 390 px 手机视口未出现横向溢出。PST 为只读预览，不导入邮箱或附件。
+
+- Rust：`cargo test --locked` 80 项通过；`cargo fmt`、`cargo clippy --locked --all-targets --all-features -- -D warnings` 通过。
+- Web：Vitest 6 个文件、58 项通过；TypeScript 检查与生产构建通过。npm audit 报告 0 个已知漏洞，627 个包通过注册表签名验证。
+
+| 收件箱 | 添加账户 |
+| --- | --- |
+| ![桌面收件箱](assets/screenshots/workspace.png) | ![添加邮箱](assets/screenshots/accounts.png) |
+| ![正文全文检索](assets/screenshots/search.png) | ![PST 预览](assets/screenshots/pst-preview.png) |
+| ![待办](assets/screenshots/tasks.png) | ![日历](assets/screenshots/calendar.png) |
+| ![手机收件箱](assets/screenshots/mobile-inbox.png) | ![手机阅读](assets/screenshots/mobile-reader.png) |

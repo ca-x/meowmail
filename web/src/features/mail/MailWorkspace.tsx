@@ -5,7 +5,7 @@ import { ResizeHandle, useResizable } from "@astryxdesign/core/Resizable"
 import { lazy, Suspense, useEffect, useRef, useState } from "react"
 
 import { api } from "../../app/api"
-import type { SessionResponse } from "../../app/types"
+import type { SessionResponse, MessageSummary, Todo } from "../../app/types"
 import { useI18n } from "../../i18n/I18nProvider"
 import { AccountDialog } from "../accounts/AccountDialog"
 import { AccountManagerDialog } from "../accounts/AccountManagerDialog"
@@ -20,6 +20,7 @@ import { MessageColumn } from "./workspace/MessageColumn"
 import { useMailWorkspace } from "./workspace/useMailWorkspace"
 import { useImperativeConfirmDialog } from "../../shared/ui/ImperativeConfirmDialog"
 
+const LocalTools = lazy(() => import("./LocalTools"))
 const CalendarWorkspace = lazy(() => import("../calendar/CalendarWorkspace").then((module) => ({ default: module.CalendarWorkspace })))
 const ComposeDialog = lazy(() => import("./ComposeDialog").then((module) => ({ default: module.ComposeDialog })))
 
@@ -38,6 +39,18 @@ export function MailWorkspace({ session, onSessionChanged, onLocked, onLoggedOut
   const viewportWidth = useViewportWidth()
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("general")
   const [calendarRevision, setCalendarRevision] = useState(0)
+  const [panel, setPanel] = useState<"tasks" | "pst" | null>(null)
+  const [tasks, setTasks] = useState<Todo[]>([])
+  useEffect(() => {
+    if (activeView !== "calendar" || panel === "tasks") return
+    let active = true
+    api.todos().then((items) => { if (active) setTasks(items) }).catch(() => workspace.notify("genericError", undefined, "error"))
+    return () => { active = false }
+  }, [activeView, panel, workspace.notify])
+  function supportsRemoteActions(message: MessageSummary | null) {
+    const account = workspace.accounts.find((item) => item.id === message?.accountId)
+    return Boolean(message && message.uid > 0 && account && (!account.protocol || ["imap", "gmail"].includes(account.protocol)))
+  }
   const isComposing = workspace.composeDraft !== undefined
   const searchField = !isComposing && workspace.filter !== "drafts" && (
     <MailSearchField value={workspace.search} inputRef={workspace.searchRef} onChange={workspace.setSearch} />
@@ -132,7 +145,7 @@ export function MailWorkspace({ session, onSessionChanged, onLocked, onLoggedOut
       activeAccount={workspace.activeAccount}
       activeAccountId={workspace.activeAccountId}
       filter={workspace.filter}
-      unreadCount={workspace.messages.filter((message) => !message.isRead).length}
+      unreadCount={workspace.unread}
       draftCount={workspace.drafts.length}
       onChooseView={chooseView}
       onChooseAccount={(id) => void leaveCompose(() => workspace.chooseAccount(id))}
@@ -143,6 +156,7 @@ export function MailWorkspace({ session, onSessionChanged, onLocked, onLoggedOut
         workspace.setSidebarOpen(false)
         workspace.setComposeDraft(null)
       }}
+      onOpenTool={(name) => void leaveCompose(() => { workspace.setSidebarOpen(false); setPanel(name) })}
       onOpenContacts={() => {
         void leaveCompose(() => {
           workspace.setSidebarOpen(false)
@@ -221,6 +235,8 @@ export function MailWorkspace({ session, onSessionChanged, onLocked, onLoggedOut
                 <Suspense fallback={loadingView}>
                   <CalendarWorkspace
                     revision={calendarRevision}
+                    tasks={tasks}
+                    onOpenTasks={() => setPanel("tasks")}
                     drafts={workspace.drafts}
                     onOpenDraft={(draft) => {
                       rememberComposeTrigger()
@@ -268,6 +284,9 @@ export function MailWorkspace({ session, onSessionChanged, onLocked, onLoggedOut
                     workspace.searchRef.current?.focus()
                   }}
                   messages={workspace.messages}
+                  pending={workspace.pending}
+                  onMore={workspace.more ? workspace.loadMore : undefined}
+                  canSelect={supportsRemoteActions}
                   drafts={workspace.drafts}
                   selectedId={workspace.selectedId}
                   selectedMessageIds={workspace.selectedMessageIds}
@@ -342,14 +361,23 @@ export function MailWorkspace({ session, onSessionChanged, onLocked, onLoggedOut
                     rememberComposeTrigger()
                     workspace.forwardMessage()
                   }}
-                  onDelete={() => void workspace.deleteMessage()}
-                  onRefreshAttachments={() => void workspace.refreshAttachments()}
+                  onOpenTasks={() => setPanel("tasks")}
+                  onDelete={supportsRemoteActions(workspace.detail) ? () => void workspace.deleteMessage() : undefined}
+                  onRefreshAttachments={supportsRemoteActions(workspace.detail) ? () => void workspace.refreshAttachments() : undefined}
                 />
               </LayoutPanel>
             </>
           }
         />
       </div>
+      {panel && <Suspense fallback={loadingView}>
+        <LocalTools panel={panel} message={activeView === "mail" ? workspace.detail : null} onClose={() => setPanel(null)}
+          onOpenMessage={(id) => {
+            setPanel(null)
+            chooseView("mail")
+            void workspace.selectMessage({ id })
+          }} />
+      </Suspense>}
       <ContactsDialog
         isOpen={workspace.contactsOpen}
         onClose={() => workspace.setContactsOpen(false)}

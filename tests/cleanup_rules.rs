@@ -442,6 +442,8 @@ fn any_match_mode_and_stop_processing_preserve_rule_order() {
 
 fn account(display_name: &str, email: &str) -> AccountInput {
     AccountInput {
+        protocol: Default::default(),
+        auto_sync: false,
         display_name: display_name.into(),
         email: email.into(),
         username: email.into(),

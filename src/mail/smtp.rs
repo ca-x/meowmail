@@ -85,6 +85,17 @@ async fn authenticated_stream(
         }
     };
     command(&mut stream, "EHLO meowmail.local", &[250]).await?;
+    if account.protocol == crate::accounts::Protocol::Gmail {
+        let payload = STANDARD.encode(super::xoauth2(account, secrets));
+        if raw_command(&mut stream, &format!("AUTH XOAUTH2 {payload}"))
+            .await?
+            .0
+            != 235
+        {
+            bail!("SMTP authentication failed");
+        }
+        return Ok(stream);
+    }
     authenticate(
         &mut stream,
         &account.username,

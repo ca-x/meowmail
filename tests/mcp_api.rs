@@ -450,6 +450,8 @@ async fn mcp_can_create_and_list_an_owned_email_draft() {
         .create(
             owner.id,
             AccountInput {
+                protocol: Default::default(),
+                auto_sync: false,
                 display_name: "Work".into(),
                 email: "me@example.com".into(),
                 username: "me@example.com".into(),
@@ -686,6 +688,8 @@ async fn mcp_token_cannot_access_another_users_mail_resources() {
         .create(
             other.id,
             AccountInput {
+                protocol: Default::default(),
+                auto_sync: false,
                 display_name: "Other".into(),
                 email: "other@example.com".into(),
                 username: "other@example.com".into(),
@@ -1310,6 +1314,8 @@ async fn mcp_searches_and_reads_only_plain_text_mail_content() {
         .create(
             owner.id,
             AccountInput {
+                protocol: Default::default(),
+                auto_sync: false,
                 display_name: "Work".into(),
                 email: "me@example.com".into(),
                 username: "me@example.com".into(),
@@ -1536,6 +1542,8 @@ async fn raw_mcp_request(
 
 fn account_input(display_name: &str, email: &str) -> AccountInput {
     AccountInput {
+        protocol: Default::default(),
+        auto_sync: false,
         display_name: display_name.into(),
         email: email.into(),
         username: email.into(),

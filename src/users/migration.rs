@@ -501,6 +501,8 @@ impl MigrationService {
             for account in &account_models {
                 account_emails.insert(account.id.clone(), account.email.clone());
                 inputs.push(AccountInput {
+                    protocol: account.protocol.parse()?,
+                    auto_sync: account.auto_sync,
                     display_name: account.display_name.clone(),
                     email: account.email.clone(),
                     username: account.username.clone(),

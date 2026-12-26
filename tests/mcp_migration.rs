@@ -32,6 +32,12 @@ async fn existing_0_2_database_receives_additive_0_3_schema() {
                 account_id TEXT,
                 folder TEXT NOT NULL DEFAULT 'INBOX',
                 received_at BIGINT NOT NULL DEFAULT 0,
+                is_read BOOLEAN NOT NULL DEFAULT 0,
+                is_starred BOOLEAN NOT NULL DEFAULT 0,
+                attachment_count INTEGER NOT NULL DEFAULT 0,
+                sender_name TEXT, sender_email TEXT NOT NULL DEFAULT '',
+                subject TEXT NOT NULL DEFAULT '', preview TEXT NOT NULL DEFAULT '',
+                body_text TEXT NOT NULL DEFAULT 'legacy-body',
                 CONSTRAINT fk_message_account FOREIGN KEY(account_id)
                     REFERENCES mail_accounts(id) ON DELETE CASCADE
             );
@@ -73,7 +79,22 @@ async fn existing_0_2_database_receives_additive_0_3_schema() {
     connection.close().await.unwrap();
 
     let database = Database::connect(&path).await.unwrap();
-    for table in ["mcp_tokens", "email_drafts", "message_attachments"] {
+    let indexed = database
+        .connection()
+        .query_one_raw(Statement::from_string(
+            DatabaseBackend::Sqlite,
+            "SELECT rowid FROM mail_search WHERE mail_search MATCH 'legacy'".to_owned(),
+        ))
+        .await
+        .unwrap();
+    assert!(indexed.is_some(), "pre-migration mail should be searchable");
+    for table in [
+        "mcp_tokens",
+        "email_drafts",
+        "message_attachments",
+        "todos",
+        "pending_flags",
+    ] {
         let row = database
             .connection()
             .query_one_raw(Statement::from_sql_and_values(

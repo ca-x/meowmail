@@ -178,6 +178,8 @@ function stubWorkspaceApi() {
   vi.spyOn(api, "messages").mockResolvedValue([message])
   vi.spyOn(api, "message").mockResolvedValue(messageDetail)
   vi.spyOn(api, "refreshMessage").mockResolvedValue(messageDetail)
+  vi.spyOn(api, "mailStatus").mockResolvedValue({ pending: 0, unread: 1 })
+  vi.spyOn(api, "todos").mockResolvedValue([])
   vi.spyOn(api, "messageThread").mockResolvedValue([messageDetail])
   vi.spyOn(api, "updateMessage").mockImplementation(async (_id, update) => ({ ...message, ...update }))
   vi.spyOn(api, "syncAccount").mockResolvedValue({ inserted: 0, syncedAt: 1_700_000_000 })
@@ -587,7 +589,7 @@ test("the Astryx mail shell keeps search and message navigation immediate", asyn
 
   expect(await screen.findByTestId("message-list-scroll")).toBeInTheDocument()
   await user.click(screen.getByText("Project update"))
-  await waitFor(() => expect(api.message).toHaveBeenCalledWith(message.id))
+  await waitFor(() => expect(api.message).toHaveBeenCalledWith(message.id, expect.any(AbortSignal)))
   expect(await screen.findByText("The full project update.")).toBeInTheDocument()
 })
 

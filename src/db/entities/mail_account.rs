@@ -10,6 +10,8 @@ pub struct Model {
     pub email: String,
     pub username: String,
     pub password_cipher: String,
+    pub protocol: String,
+    pub auto_sync: bool,
     pub imap_host: String,
     pub imap_port: i32,
     pub imap_security: String,

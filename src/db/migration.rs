@@ -21,6 +21,7 @@ impl MigratorTrait for Migrator {
             Box::new(LocalCalendarEventsMigration),
             Box::new(SessionAutoLockMigration),
             Box::new(MailboxTimelineMigration),
+            Box::new(LocalMail),
         ]
     }
 }
@@ -988,6 +989,32 @@ impl MigrationTrait for InitialMigration {
                 "#,
             )
             .await?;
+        Ok(())
+    }
+}
+
+struct LocalMail;
+impl MigrationName for LocalMail {
+    fn name(&self) -> &str {
+        "m20261227_000016_local_mail"
+    }
+}
+#[async_trait::async_trait]
+impl MigrationTrait for LocalMail {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        use sea_orm::TransactionTrait;
+        let tx = manager.get_connection().begin().await?;
+        tx.execute_unprepared(include_str!("local_mail.sql"))
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager.get_connection().execute_unprepared("DROP TABLE todos; DROP TABLE pending_flags; DROP TABLE remote_ids;
+        DROP TRIGGER search_insert; DROP TRIGGER search_delete; DROP TRIGGER search_update; DROP TABLE mail_search;
+        DROP INDEX idx_starred; DROP INDEX idx_unread; DROP INDEX idx_files;
+        DROP INDEX idx_account_starred; DROP INDEX idx_account_unread; DROP INDEX idx_account_files;
+        ALTER TABLE mail_accounts DROP COLUMN protocol; ALTER TABLE mail_accounts DROP COLUMN auto_sync;").await?;
         Ok(())
     }
 }

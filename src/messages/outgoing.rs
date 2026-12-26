@@ -190,19 +190,27 @@ pub async fn send_outgoing(
             attachment.content.clone(),
         );
     }
+    let graph = account.protocol == crate::accounts::Protocol::Exchange;
+    if graph && !input.bcc.is_empty() {
+        builder = builder.bcc(input.bcc.clone());
+    }
     let message = builder.write_to_vec().map_err(AppError::internal)?;
     let mut recipients = sent_recipients.clone();
     recipients.extend(sent_cc.clone());
     recipients.extend(sent_bcc.clone());
-    send_smtp(
-        &account,
-        &secrets,
-        &proxy,
-        &account.email,
-        &recipients,
-        &message,
-    )
-    .await
+    if graph {
+        crate::mail::remote::submit(&account, &secrets, &message).await
+    } else {
+        send_smtp(
+            &account,
+            &secrets,
+            &proxy,
+            &account.email,
+            &recipients,
+            &message,
+        )
+        .await
+    }
     .map_err(|error| AppError::Mail(error.to_string()))?;
     if !is_automatic {
         MessageRepository::new(state.db.clone())

@@ -4,6 +4,41 @@ use uuid::Uuid;
 
 use crate::error::AppError;
 
+#[derive(Default, Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Protocol {
+    #[default]
+    Imap,
+    Pop3,
+    Jmap,
+    Gmail,
+    Exchange,
+}
+impl Protocol {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Imap => "imap",
+            Self::Pop3 => "pop3",
+            Self::Jmap => "jmap",
+            Self::Gmail => "gmail",
+            Self::Exchange => "exchange",
+        }
+    }
+    pub fn imap(self) -> bool {
+        matches!(self, Self::Imap | Self::Gmail)
+    }
+    pub fn oauth(self) -> bool {
+        matches!(self, Self::Gmail | Self::Exchange)
+    }
+}
+impl std::str::FromStr for Protocol {
+    type Err = AppError;
+    fn from_str(value: &str) -> Result<Self, AppError> {
+        Self::deserialize(serde_json::Value::String(value.to_owned()))
+            .map_err(|_| AppError::Validation("unknown mail protocol".into()))
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ConnectionSecurity {
@@ -103,6 +138,10 @@ impl Default for ProxyInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountInput {
+    #[serde(default)]
+    pub protocol: Protocol,
+    #[serde(default)]
+    pub auto_sync: bool,
     pub display_name: String,
     pub email: String,
     pub username: String,
@@ -119,6 +158,8 @@ pub struct AccountInput {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MailAccount {
+    pub protocol: Protocol,
+    pub auto_sync: bool,
     pub id: Uuid,
     pub display_name: String,
     pub email: String,
@@ -186,6 +227,41 @@ impl AccountInput {
             return Err(AppError::Validation("mail password is required".into()));
         }
         validate_proxy(&mut self.proxy)?;
+        if matches!(self.protocol, Protocol::Jmap | Protocol::Exchange)
+            && (self.proxy.kind != ProxyKind::Direct
+                || self.imap.security != ConnectionSecurity::Tls)
+        {
+            return Err(AppError::Validation(
+                "HTTPS requires a direct TLS connection".into(),
+            ));
+        }
+        if self.protocol == Protocol::Jmap
+            && !self
+                .imap
+                .host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-.".contains(&b))
+        {
+            return Err(AppError::Validation("JMAP requires a DNS host".into()));
+        }
+        if self.protocol.oauth()
+            && (self.username != self.email
+                || self.proxy.kind != ProxyKind::Direct
+                || self.imap.security != ConnectionSecurity::Tls
+                || self.smtp.security != ConnectionSecurity::Tls
+                || (self.protocol == Protocol::Gmail
+                    && (self.imap.host != "imap.gmail.com"
+                        || self.imap.port != 993
+                        || self.smtp.host != "smtp.gmail.com"
+                        || self.smtp.port != 465))
+                || (self.protocol == Protocol::Exchange
+                    && (self.imap.host != "graph.microsoft.com"
+                        || self.smtp.host != "graph.microsoft.com")))
+        {
+            return Err(AppError::Validation(
+                "invalid OAuth provider settings".into(),
+            ));
+        }
         Ok(())
     }
 }

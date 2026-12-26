@@ -1,4 +1,6 @@
 mod api;
+mod offline;
+pub use offline::spawn as spawn_sync;
 mod drafts_api;
 mod outgoing;
 mod repository;

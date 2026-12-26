@@ -4,14 +4,14 @@ import { Button } from "@astryxdesign/core/Button"
 import { IconButton } from "@astryxdesign/core/IconButton"
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl"
 import { TreeList, type TreeListItemData } from "@astryxdesign/core/TreeList"
-import { CalendarDays, ChevronDown, FilePenLine, FileText, Inbox, LogOut, Mail, MailPlus, NotebookTabs, Paperclip, Plus, Send, Settings, Star, Trash2 } from "lucide-react"
+import { Archive, ListChecks, CalendarDays, ChevronDown, FilePenLine, FileText, Inbox, LogOut, Mail, MailPlus, NotebookTabs, Paperclip, Plus, Send, Settings, Star, Trash2 } from "lucide-react"
 import { useMemo, useState } from "react"
 
 import type { MailAccount } from "../../../app/types"
 import { useI18n } from "../../../i18n/I18nProvider"
 import type { MailFilter } from "./types"
 
-export function MailNavigation({ activeView, accounts, activeAccount, activeAccountId, filter, unreadCount, draftCount, onChooseView, onChooseAccount, onChooseFilter, onCompose, onOpenContacts, onEditAccount, onAddAccount, onOpenSettings, onLogout }: {
+export function MailNavigation({ activeView, accounts, activeAccount, activeAccountId, filter, unreadCount, draftCount, onChooseView, onChooseAccount, onChooseFilter, onCompose, onOpenContacts, onOpenTool, onEditAccount, onAddAccount, onOpenSettings, onLogout }: {
   activeView: "mail" | "calendar"
   accounts: MailAccount[]
   activeAccount: MailAccount | null
@@ -24,6 +24,7 @@ export function MailNavigation({ activeView, accounts, activeAccount, activeAcco
   onChooseFilter: (filter: MailFilter) => void
   onCompose: () => void
   onOpenContacts: () => void
+  onOpenTool: (panel: "tasks" | "pst") => void
   onEditAccount: (account: MailAccount | null) => void
   onAddAccount: () => void
   onOpenSettings: () => void
@@ -80,7 +81,7 @@ export function MailNavigation({ activeView, accounts, activeAccount, activeAcco
         >
           <span className="active-account-summary">
             <Avatar size="md" name={activeAccount?.displayName || t("allAccounts")} />
-            <span>
+            <span className="active-account-identity">
               <strong>{activeAccount?.displayName || t("allAccounts")}</strong>
               <small>{activeAccount?.email || `${accounts.length} ${t("accounts")}`}</small>
             </span>
@@ -97,13 +98,6 @@ export function MailNavigation({ activeView, accounts, activeAccount, activeAcco
           width="100%"
           isDisabled={!accounts.length}
           onClick={onCompose}
-        />
-        <Button
-          label={t("contacts")}
-          icon={<NotebookTabs aria-hidden="true" />}
-          variant="secondary"
-          width="100%"
-          onClick={onOpenContacts}
         />
         </div>
 
@@ -130,6 +124,11 @@ export function MailNavigation({ activeView, accounts, activeAccount, activeAcco
         </section>
       </> : <div className="calendar-navigation-spacer" />}
 
+      <div className="mail-shortcuts">
+        <Button label={t("contacts")} icon={<NotebookTabs aria-hidden />} variant="ghost" size="sm" onClick={onOpenContacts} />
+        <Button label={t("todoPanel")} icon={<ListChecks aria-hidden />} variant="ghost" size="sm" onClick={() => onOpenTool("tasks")} />
+        <IconButton label={t("openPst")} icon={<Archive aria-hidden />} variant="ghost" size="sm" onClick={() => onOpenTool("pst")} />
+      </div>
       <footer className="mail-navigation-footer">
         <Button label={t("settings")} icon={<Settings aria-hidden="true" />} variant="ghost" size="sm" onClick={onOpenSettings} />
         <Button label={t("logout")} icon={<LogOut aria-hidden="true" />} variant="ghost" size="sm" onClick={onLogout} />

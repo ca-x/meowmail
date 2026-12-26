@@ -3064,6 +3064,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mailcraft-pst"
+version = "0.42.0"
+source = "git+https://github.com/ZIDAN44/mailcraft.git?rev=796c894156ca0739e97aedba864e72fa09bad625#796c894156ca0739e97aedba864e72fa09bad625"
+dependencies = [
+ "log",
+]
+
+[[package]]
 name = "maplit"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3141,7 +3149,7 @@ dependencies = [
 
 [[package]]
 name = "meowmail"
-version = "0.7.6"
+version = "0.8.0"
 dependencies = [
  "ammonia",
  "anyhow",
@@ -3157,10 +3165,12 @@ dependencies = [
  "fast-dav-rs",
  "futures-util",
  "gemini-rust",
+ "hex",
  "http-body-util",
  "lunar_rust",
  "mail-builder",
  "mail-parser",
+ "mailcraft-pst",
  "mime_guess",
  "openai_rust_sdk",
  "openidconnect",
@@ -4404,6 +4414,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sync_wrapper 1.0.2",
  "tokio",
  "tokio-rustls 0.26.4",

@@ -9,7 +9,7 @@ import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/Segme
 import { Skeleton } from "@astryxdesign/core/Skeleton"
 import { Toolbar } from "@astryxdesign/core/Toolbar"
 import { useToast } from "@astryxdesign/core/Toast"
-import { ArrowLeft, CornerUpLeft, Download, Eye, FileText, Forward, Languages, MailOpen, RefreshCw, ShieldCheck, Star, Tags, Trash2, X } from "lucide-react"
+import { ListChecks, ArrowLeft, CornerUpLeft, Download, Eye, FileText, Forward, Languages, MailOpen, RefreshCw, ShieldCheck, Star, Tags, Trash2, X } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 
 import { api } from "../../app/api"
@@ -18,7 +18,7 @@ import { useI18n } from "../../i18n/I18nProvider"
 import { useTheme } from "../../theme/ThemeProvider"
 import { AttachmentPreviewDialog } from "./AttachmentPreviewDialog"
 
-export function MessageDetail({ message, thread, loading, isDeleting = false, isRefreshingAttachments = false, preferences, aiEnabled = false, onBack, onToggleStar, onToggleRead, onReply, onForward, onDelete, onRefreshAttachments }: {
+export function MessageDetail({ message, thread, loading, isDeleting = false, isRefreshingAttachments = false, preferences, aiEnabled = false, onBack, onToggleStar, onToggleRead, onReply, onForward, onOpenTasks, onDelete, onRefreshAttachments }: {
   message: Detail | null
   thread: Detail[]
   loading: boolean
@@ -31,7 +31,8 @@ export function MessageDetail({ message, thread, loading, isDeleting = false, is
   onToggleRead: () => void
   onReply: () => void
   onForward: () => void
-  onDelete: () => void
+  onOpenTasks?: () => void
+  onDelete?: () => void
   onRefreshAttachments?: () => void
 }) {
   const { locale, t } = useI18n()
@@ -106,7 +107,8 @@ export function MessageDetail({ message, thread, loading, isDeleting = false, is
           <>
             <IconButton label={message.isRead ? t("markUnread") : t("markRead")} icon={<MailOpen aria-hidden="true" />} variant="ghost" onClick={onToggleRead} />
             <IconButton className={message.isStarred ? "star-active" : undefined} label={message.isStarred ? t("unstar") : t("star")} icon={<Star fill={message.isStarred ? "currentColor" : "none"} aria-hidden="true" />} variant="ghost" onClick={onToggleStar} />
-            <IconButton className="danger-text" label={t("delete")} icon={<Trash2 aria-hidden="true" />} variant="ghost" isDisabled={isDeleting} onClick={onDelete} />
+            {onOpenTasks && <IconButton label={t("todoPanel")} icon={<ListChecks aria-hidden />} variant="ghost" onClick={onOpenTasks} />}
+            {onDelete && <IconButton className="danger-text" label={t("delete")} icon={<Trash2 aria-hidden="true" />} variant="ghost" isDisabled={isDeleting} onClick={onDelete} />}
           </>
         }
       />

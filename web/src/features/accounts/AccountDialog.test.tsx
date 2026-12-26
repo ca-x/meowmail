@@ -51,6 +51,7 @@ test.each([
   expect(mailPassword).toHaveAttribute("autocomplete", "new-password")
   await user.type(mailPassword, "mail-secret")
 
+  await user.click(dialog.querySelector("summary")!)
   await user.click(within(dialog).getByRole("radio", { name: proxyLabel }))
   await user.type(within(dialog).getByPlaceholderText("e.g. 127.0.0.1"), "proxy.example.com")
   const port = within(dialog).getByPlaceholderText("e.g. 1080")
@@ -142,7 +143,7 @@ test("mail account management starts with a list and opens the selected editor",
   )
 
   const manager = screen.getByRole("dialog", { name: "Manage mail accounts" })
-  expect(within(manager).getByText("Work")).toBeInTheDocument()
+  expect(within(manager).getByText("Work", { selector: "strong" })).toBeInTheDocument()
   expect(within(manager).getByText("me@example.com")).toBeInTheDocument()
   await user.click(within(manager).getByRole("button", { name: "Edit mail account: Work" }))
 
@@ -158,4 +159,22 @@ test("Gmail preset explains app passwords and the OAuth-only account boundary", 
   expect(screen.getByRole("link", { name: "Create a Google app password" })).toHaveAttribute("href", "https://myaccount.google.com/apppasswords")
   await user.click(screen.getByRole("button", { name: "Outlook" }))
   expect(screen.queryByText(/Gmail requires an app password/)).not.toBeInTheDocument()
+})
+
+test("matches provider domains exactly and keeps a manually edited host", async () => {
+  const user = userEvent.setup()
+  renderDialog()
+  const dialog = screen.getByRole("dialog", { name: "Add mail account" })
+  const address = within(dialog).getByLabelText(/Email address/)
+  await user.type(address, "lin@icloud.com.example.org")
+  expect(within(dialog).queryByDisplayValue("imap.mail.me.com")).not.toBeInTheDocument()
+  await user.clear(address)
+  await user.type(address, "lin@ICLOUD.COM")
+  const host = within(dialog).getByDisplayValue("imap.mail.me.com")
+  expect(within(dialog).getByDisplayValue("smtp.mail.me.com")).toBeInTheDocument()
+  await user.clear(host)
+  await user.type(host, "mail.example.org")
+  await user.clear(address)
+  await user.type(address, "lin@gmail.com")
+  expect(host).toHaveValue("mail.example.org")
 })

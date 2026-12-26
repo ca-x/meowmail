@@ -38,12 +38,29 @@ pub async fn connect_session(
     secrets: &AccountSecrets,
     proxy: &ProxyConfig,
 ) -> Result<Session<BoxStream>> {
+    if !account.protocol.imap() {
+        bail!("not an IMAP account");
+    }
     let stream = connect(&account.imap.host, account.imap.port, proxy).await?;
     let stream = match account.imap.security {
         ConnectionSecurity::Tls => tls::wrap(stream, &account.imap.host).await?,
         ConnectionSecurity::Starttls => starttls(stream, &account.imap.host).await?,
     };
     let client = async_imap::Client::new(stream);
+    if account.protocol.oauth() {
+        struct Bearer(Option<String>);
+        impl async_imap::Authenticator for Bearer {
+            type Response = String;
+            fn process(&mut self, _: &[u8]) -> String {
+                self.0.take().unwrap_or_default()
+            }
+        }
+        let auth = Bearer(Some(super::xoauth2(account, secrets)));
+        return client
+            .authenticate("XOAUTH2", auth)
+            .await
+            .map_err(|_| anyhow!("IMAP authentication failed"));
+    }
     client
         .login(&account.username, secrets.password.expose_secret())
         .await

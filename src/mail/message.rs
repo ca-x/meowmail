@@ -215,7 +215,7 @@ fn build_thread_key(
     {
         return format!("id:{}", root.trim_matches(['<', '>']).to_ascii_lowercase());
     }
-    format!("raw:{:x}", Sha256::digest(raw))
+    format!("raw:{}", hex::encode(Sha256::digest(raw)))
 }
 
 pub fn normalize_thread_subject(subject: &str) -> String {

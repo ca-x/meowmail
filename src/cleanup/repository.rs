@@ -244,10 +244,17 @@ impl CleanupRepository {
         rules: &[CleanupRule],
         now: i64,
     ) -> Result<CachedRuleOutcome, AppError> {
+        if rules.is_empty() {
+            return Ok(CachedRuleOutcome::default());
+        }
         let models = message::Entity::find()
             .filter(message::Column::UserId.eq(user_id.to_string()))
             .filter(message::Column::AccountId.eq(account_id.to_string()))
             .filter(message::Column::Folder.eq("INBOX"))
+            .filter(message::Column::Uid.gt(0))
+            .filter(sea_orm::sea_query::Expr::cust(
+                "NOT EXISTS(SELECT 1 FROM pending_flags WHERE message_id=messages.id)",
+            ))
             .all(self.db.connection())
             .await?;
         let message_ids = models
@@ -355,12 +362,19 @@ impl CleanupRepository {
             .filter(message::Column::UserId.eq(user_id.to_string()))
             .filter(message::Column::AccountId.eq(account_id.to_string()))
             .filter(message::Column::Folder.eq("INBOX"))
+            .filter(message::Column::Uid.gt(0))
+            .filter(sea_orm::sea_query::Expr::cust(
+                "NOT EXISTS(SELECT 1 FROM pending_flags WHERE message_id=messages.id)",
+            ))
+            .select_only()
+            .columns([message::Column::Id, message::Column::Uid])
+            .into_tuple::<(String, i64)>()
             .all(self.db.connection())
             .await?;
         let ids = local
             .into_iter()
-            .filter(|model| !server_uids.contains(&(model.uid as u32)))
-            .map(|model| model.id)
+            .filter(|(_, uid)| !server_uids.contains(&(*uid as u32)))
+            .map(|(id, _)| id)
             .collect::<Vec<_>>();
         if ids.is_empty() {
             return Ok(0);

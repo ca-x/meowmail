@@ -94,7 +94,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable snapshot
         with:
-          toolchain: 1.94.0
+          toolchain: 1.101.0
           targets: ${{ matrix.target }}
 
       - name: Download embedded Web assets
@@ -159,6 +159,7 @@ jobs:
           mkdir -p "$staging/docs/assets/screenshots"
           cp "target/${TARGET}/release/meowmail${EXTENSION}" "$staging/"
           cp README.md LICENSE .env.example "$staging/"
+          cp docs/verification-*.md "$staging/docs/"
           cp docs/assets/screenshots/*.png "$staging/docs/assets/screenshots/"
           if [[ "$ARCHIVE" == "zip" ]]; then
             (cd dist && 7z a -tzip "${package}.zip" "$package" >/dev/null)

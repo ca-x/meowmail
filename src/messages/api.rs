@@ -1,5 +1,7 @@
 use std::{collections::HashSet, time::Duration};
 
+use super::offline;
+use crate::{accounts::Protocol, mail::remote::Inbox};
 use async_imap::types::Flag;
 use axum::{
     Json, Router,
@@ -10,6 +12,7 @@ use axum::{
     routing::{get, post},
 };
 use futures_util::TryStreamExt;
+use sea_orm::ConnectionTrait;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -37,6 +40,7 @@ const MAILBOX_SYNC_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .merge(offline::routes())
         .route("/accounts/{id}/sync", post(sync_account))
         .route("/messages", get(list_messages))
         .route(
@@ -79,6 +83,7 @@ struct ListQuery {
     #[serde(default)]
     has_attachment: bool,
     q: Option<String>,
+    before: Option<Uuid>,
     limit: Option<u64>,
 }
 
@@ -101,7 +106,7 @@ async fn list_messages(
     }
     Ok(Json(
         MessageRepository::new(state.db)
-            .list(
+            .list_before(
                 session.user_id,
                 MessageFilter {
                     account_id: query.account_id,
@@ -112,6 +117,7 @@ async fn list_messages(
                     query: search,
                     limit: query.limit.unwrap_or(80),
                 },
+                query.before,
             )
             .await?,
     ))
@@ -150,6 +156,9 @@ async fn refresh_message_inner(
 ) -> Result<Json<MessageDetail>, AppError> {
     let repository = MessageRepository::new(state.db.clone());
     let message = repository.mailbox_message(user_id, id).await?;
+    if message.uid <= 0 {
+        return Err(AppError::Conflict);
+    }
     let account_id = message.account_id()?;
     let _mailbox_guard = state
         .mailbox_locks
@@ -291,9 +300,9 @@ fn ascii_attachment_filename(filename: &str) -> String {
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct FlagUpdate {
-    is_read: Option<bool>,
-    is_starred: Option<bool>,
+pub(super) struct FlagUpdate {
+    pub(super) is_read: Option<bool>,
+    pub(super) is_starred: Option<bool>,
 }
 
 async fn update_message(
@@ -351,7 +360,7 @@ where
         .await
 }
 
-async fn update_message_on_server(
+pub(super) async fn update_message_on_server(
     state: AppState,
     user_id: Uuid,
     message: MailboxMessage,
@@ -361,6 +370,18 @@ async fn update_message_on_server(
     let (account, secrets, proxy) = accounts
         .get_with_secrets(user_id, message.account_id()?)
         .await?;
+    if account.protocol == Protocol::Pop3 || message.uid <= 0 {
+        return Ok(());
+    }
+    if !account.protocol.imap() {
+        let id = offline::remote_id(&state, account.id, message.uid).await?;
+        return Inbox::connect(&account, &secrets, &proxy)
+            .await
+            .map_err(offline::mail_error)?
+            .flags(&id, update.is_read, update.is_starred)
+            .await
+            .map_err(offline::mail_error);
+    }
     let mut session = connect_imap_session(&account, &secrets, &proxy)
         .await
         .map_err(|error| AppError::Mail(error.to_string()))?;
@@ -368,11 +389,26 @@ async fn update_message_on_server(
         .select(&message.folder)
         .await
         .map_err(|error| AppError::Mail(error.to_string()))?;
-    let selected_validity = mailbox.uid_validity.map(i64::from);
+    let result = apply_imap_flags(
+        &mut session,
+        mailbox.uid_validity.map(i64::from),
+        &message,
+        update,
+    )
+    .await;
+    let _ = session.logout().await;
+    result
+}
+
+pub(super) async fn apply_imap_flags(
+    session: &mut async_imap::Session<crate::mail::BoxStream>,
+    selected_validity: Option<i64>,
+    message: &MailboxMessage,
+    update: FlagUpdate,
+) -> Result<(), AppError> {
     // A known old mailbox epoch is a retained local copy. Never touch a UID
     // that might have been reused for a different message in the new epoch.
     if flag_update_is_local(message.uid_validity, selected_validity) {
-        let _ = session.logout().await;
         return Ok(());
     }
     if message.uid_validity.is_none() {
@@ -387,7 +423,6 @@ async fn update_message_on_server(
             .iter()
             .find(|fetch| fetch.uid.is_some_and(|uid| i64::from(uid) == message.uid));
         let Some(fetch) = fetch else {
-            let _ = session.logout().await;
             return Ok(());
         };
         let parsed = fetch
@@ -403,14 +438,13 @@ async fn update_message_on_server(
         validate_uid_validity(message.uid_validity, selected_validity)?;
     }
     crate::mail::update_imap_flags(
-        &mut session,
+        session,
         &message.uid.to_string(),
         update.is_read,
         update.is_starred,
     )
     .await
     .map_err(|error| AppError::Mail(error.to_string()))?;
-    let _ = session.logout().await;
     Ok(())
 }
 
@@ -440,6 +474,9 @@ async fn delete_message_from_server(
     let message = MessageRepository::new(state.db.clone())
         .mailbox_message(user_id, id)
         .await?;
+    if message.uid <= 0 {
+        return Err(AppError::Conflict);
+    }
     let accounts = AccountRepository::new(state.db.clone(), state.vault.clone());
     let (account, secrets, proxy) = accounts
         .get_with_secrets(user_id, message.account_id()?)
@@ -547,6 +584,19 @@ async fn sync_account(
     .map_err(|_| AppError::Mail("IMAP sync operation timed out".into()))?
 }
 
+pub(super) async fn background_sync(
+    state: AppState,
+    user: Uuid,
+    account: Uuid,
+) -> Result<(), AppError> {
+    let _ = tokio::time::timeout(
+        MAILBOX_SYNC_TIMEOUT,
+        sync_account_inner(state, account, user),
+    )
+    .await
+    .map_err(|_| AppError::Mail("sync timed out".into()))??;
+    Ok(())
+}
 async fn sync_account_inner(
     state: AppState,
     id: Uuid,
@@ -557,7 +607,32 @@ async fn sync_account_inner(
         .try_lock(user_id, id)
         .ok_or(AppError::Conflict)?;
     let accounts = AccountRepository::new(state.db.clone(), state.vault.clone());
+    // A stale remote flag must not prevent pulling the rest of an inbox.
+    if offline::replay(&state, user_id, id).await.is_err() {
+        tracing::debug!(%id, "pending changes retained for retry");
+    }
     let (account, secrets, proxy) = accounts.get_with_secrets(user_id, id).await?;
+    let cleanup = CleanupRepository::new(state.db.clone());
+    let settings = cleanup.settings(user_id).await?;
+    let limit = if account.auto_sync {
+        None
+    } else {
+        settings.sync_fetch_limit
+    };
+    if !account.protocol.imap() {
+        let remote = Inbox::connect(&account, &secrets, &proxy)
+            .await
+            .map_err(offline::mail_error)?;
+        let inserted = offline::pull(&state, user_id, &account, remote, limit).await?;
+        let synced_at = OffsetDateTime::now_utc().unix_timestamp();
+        accounts.mark_synced(user_id, id, synced_at).await?;
+        return Ok(Json(SyncResponse {
+            inserted,
+            removed: 0,
+            automatic_failures: 0,
+            synced_at,
+        }));
+    }
     let mut session = connect_imap_session(&account, &secrets, &proxy)
         .await
         .map_err(|error| AppError::Mail(error.to_string()))?;
@@ -565,13 +640,29 @@ async fn sync_account_inner(
         .select("INBOX")
         .await
         .map_err(|error| AppError::Mail(error.to_string()))?;
-    let cleanup = CleanupRepository::new(state.db.clone());
-    let settings = cleanup.settings(user_id).await?;
+    let epoch = mailbox
+        .uid_validity
+        .map(i64::from)
+        .ok_or(AppError::Conflict)?;
+    // Detach old epochs before assigning a reused UID. Never overwrite an offline copy.
+    state
+        .db
+        .connection()
+        .execute_raw(offline::sql(
+            "UPDATE messages SET uid=-rowid WHERE user_id=? AND account_id=?
+         AND folder='INBOX' AND uid>0 AND uid_validity IS NOT NULL AND uid_validity!=?",
+            [
+                user_id.to_string().into(),
+                id.to_string().into(),
+                epoch.into(),
+            ],
+        ))
+        .await?;
     let preferences = PreferencesRepository::new(state.db.clone())
         .mail(user_id)
         .await?;
     let rules = cleanup.enabled_for_account(user_id, account.id).await?;
-    let server_uids = if settings.keep_local_after_server_delete {
+    let server_uids = if account.auto_sync || settings.keep_local_after_server_delete {
         None
     } else {
         Some(
@@ -584,15 +675,47 @@ async fn sync_account_inner(
     let mut inserted = 0_u32;
     let mut removed = 0_u64;
     let mut server_delete_uids = Vec::new();
-    let mut automatic_actions = Vec::new();
+    let mut automatic_failures = 0_u32;
     if mailbox.exists > 0 {
-        let start = sync_sequence_start(mailbox.exists, settings.sync_fetch_limit);
+        let start = sync_sequence_start(mailbox.exists, limit);
         let sequence = format!("{start}:{}", mailbox.exists);
         let repository = MessageRepository::new(state.db.clone());
-        let mut notifications = Vec::new();
+        let cached = offline::cache(&state, user_id, id, epoch).await?;
+        let mut missing = Vec::new();
         {
+            let mut metadata = session
+                .fetch(sequence, "(UID FLAGS)")
+                .await
+                .map_err(|e| AppError::Mail(e.to_string()))?;
+            while let Some(item) = metadata
+                .try_next()
+                .await
+                .map_err(|e| AppError::Mail(e.to_string()))?
+            {
+                let Some(uid) = item.uid.map(i64::from) else {
+                    continue;
+                };
+                if let Some(old) = cached.get(&uid) {
+                    let flags = item.flags().collect::<Vec<_>>();
+                    let current = (flags.contains(&Flag::Seen), flags.contains(&Flag::Flagged));
+                    if *old != current {
+                        offline::receive_flags(&state, user_id, id, uid, current).await?;
+                    }
+                } else {
+                    missing.push(uid);
+                }
+            }
+        }
+        // Bounded UID sets avoid long IMAP commands and never download unchanged attachments.
+        for batch in missing.rchunks(200) {
+            let mut automatic_actions = Vec::new();
+            let uids = batch
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
             let mut fetches = session
-                .fetch(sequence, "(UID FLAGS BODY.PEEK[])")
+                .uid_fetch(uids, "(UID FLAGS BODY.PEEK[])")
                 .await
                 .map_err(|error| AppError::Mail(error.to_string()))?;
             while let Some(fetch) = fetches
@@ -606,8 +729,13 @@ async fn sync_account_inner(
                 else {
                     continue;
                 };
+                // Full-history backfill is not a new delivery. Never send historical replies.
+                let backfill = account.auto_sync
+                    && account
+                        .last_synced_at
+                        .is_none_or(|last| parsed.received_at <= last);
                 let outcome = CleanupRepository::match_new_mail(
-                    &rules,
+                    if backfill { &[] } else { &rules },
                     &parsed,
                     OffsetDateTime::now_utc().unix_timestamp(),
                 );
@@ -618,7 +746,13 @@ async fn sync_account_inner(
                     continue;
                 }
                 let flags = fetch.flags().collect::<Vec<_>>();
-                let parsed_for_actions = parsed.clone();
+                let parsed_for_actions = (!backfill
+                    && (preferences.auto_forward_enabled
+                        || preferences
+                            .is_auto_reply_active_at(OffsetDateTime::now_utc().unix_timestamp())
+                        || !outcome.forwards.is_empty()
+                        || !outcome.auto_replies.is_empty()))
+                .then(|| parsed.clone());
                 let result = repository
                     .insert_if_new(
                         user_id,
@@ -639,29 +773,30 @@ async fn sync_account_inner(
                     .await?;
                 if let Some(event) = result.notification {
                     inserted += 1;
-                    notifications.push(event);
+                    if !backfill {
+                        state.notifications.dispatch(event);
+                    }
                 }
-                if result.created {
+                if result.created
+                    && let Some(parsed_for_actions) = parsed_for_actions
+                {
                     automatic_actions.push((parsed_for_actions, outcome));
                 }
             }
+            drop(fetches);
+            for (mail, outcome) in automatic_actions {
+                automatic_failures += run_automatic_actions(
+                    &state,
+                    user_id,
+                    account.id,
+                    &account.email,
+                    &preferences,
+                    &mail,
+                    outcome,
+                )
+                .await;
+            }
         }
-        for event in notifications {
-            state.notifications.dispatch(event);
-        }
-    }
-    let mut automatic_failures = 0_u32;
-    for (mail, outcome) in automatic_actions {
-        automatic_failures += run_automatic_actions(
-            &state,
-            user_id,
-            account.id,
-            &account.email,
-            &preferences,
-            &mail,
-            outcome,
-        )
-        .await;
     }
     automatic_failures += run_auto_label_actions(&state, user_id, account.id).await;
     let cached_cleanup = cleanup
@@ -669,7 +804,7 @@ async fn sync_account_inner(
             user_id,
             account.id,
             mailbox.uid_validity.map(i64::from),
-            &rules,
+            if account.auto_sync { &[] } else { &rules },
             OffsetDateTime::now_utc().unix_timestamp(),
         )
         .await?;
@@ -790,6 +925,180 @@ fn sync_sequence_start(exists: u32, limit: Option<u32>) -> u32 {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncResponse {
+    inserted: u32,
+    removed: u64,
+    automatic_failures: u32,
+    synced_at: i64,
+}
+
+async fn run_automatic_actions(
+    state: &AppState,
+    user_id: Uuid,
+    account_id: Uuid,
+    account_email: &str,
+    preferences: &MailPreferences,
+    mail: &crate::mail::ParsedMail,
+    mut outcome: RuleOutcome,
+) -> u32 {
+    if !mail.auto_forward_allowed {
+        outcome.forwards.clear();
+    }
+    if preferences.auto_forward_enabled
+        && mail.auto_forward_allowed
+        && let Some(address) = preferences.auto_forward_address.clone()
+    {
+        outcome.forwards.push(address);
+    }
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let contact_allowed = if preferences.auto_reply_contacts_only {
+        ContactRepository::new(state.db.clone())
+            .contains_email(user_id, &mail.sender_email)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(error = %error, "auto-reply contact lookup failed");
+                false
+            })
+    } else {
+        true
+    };
+    if preferences.is_auto_reply_active_at(now)
+        && preferences.applies_to_auto_reply_account(account_id)
+        && mail.auto_response_allowed
+        && contact_allowed
+        && !mail.sender_email.eq_ignore_ascii_case(account_email)
+    {
+        outcome
+            .auto_replies
+            .push(preferences.auto_reply_text.clone());
+    }
+    let mut failures = 0_u32;
+    let mut forwards = HashSet::new();
+    for address in outcome.forwards {
+        let address = address.to_ascii_lowercase();
+        if !forwards.insert(address.clone()) || address.eq_ignore_ascii_case(account_email) {
+            continue;
+        }
+        let subject = prefixed_subject(preferences.forward_prefix(), &mail.subject);
+        let sender = mail
+            .sender_name
+            .as_ref()
+            .map(|name| format!("{name} <{}>", mail.sender_email))
+            .unwrap_or_else(|| mail.sender_email.clone());
+        let body = format!(
+            "\n\n---------- Forwarded message ----------\nFrom: {sender}\nSubject: {}\n\n{}",
+            mail.subject, mail.body_text
+        );
+        if let Err(error) = send_outgoing(
+            state,
+            user_id,
+            ComposeInput {
+                account_id,
+                to: vec![address],
+                cc: Vec::new(),
+                bcc: Vec::new(),
+                subject,
+                text_body: body,
+                html_body: None,
+                editor_document: None,
+                attachments: Vec::new(),
+                signature_id: None,
+                apply_signature: true,
+            },
+            ThreadingHeaders {
+                automatic: Some(AutomaticMessageKind::Forward),
+                ..ThreadingHeaders::default()
+            },
+        )
+        .await
+        {
+            failures = failures.saturating_add(1);
+            tracing::warn!(error = %error, "automatic mail forward failed");
+        }
+    }
+    let mut replies = HashSet::new();
+    for body in outcome.auto_replies {
+        if !mail.auto_response_allowed || !replies.insert(body.clone()) {
+            continue;
+        }
+        let mut references = mail.references.clone();
+        if let Some(message_id) = mail.message_id.clone()
+            && !references.contains(&message_id)
+        {
+            references.push(message_id);
+        }
+        if let Err(error) = send_outgoing(
+            state,
+            user_id,
+            ComposeInput {
+                account_id,
+                to: vec![
+                    mail.reply_to_email
+                        .clone()
+                        .unwrap_or_else(|| mail.sender_email.clone()),
+                ],
+                cc: Vec::new(),
+                bcc: Vec::new(),
+                subject: preferences.auto_reply_subject_for(&mail.subject),
+                text_body: body,
+                html_body: None,
+                editor_document: None,
+                attachments: Vec::new(),
+                signature_id: None,
+                apply_signature: true,
+            },
+            ThreadingHeaders {
+                in_reply_to: mail.message_id.clone(),
+                references,
+                automatic: Some(AutomaticMessageKind::Reply),
+            },
+        )
+        .await
+        {
+            failures = failures.saturating_add(1);
+            tracing::warn!(error = %error, "automatic mail reply failed");
+        }
+    }
+    failures
+}
+
+fn prefixed_subject(prefix: &str, subject: &str) -> String {
+    let value = subject.trim();
+    if value.is_empty() {
+        return prefix.into();
+    }
+    let lower = value.to_ascii_lowercase();
+    let already_prefixed = lower.starts_with("re:")
+        || lower.starts_with("fw:")
+        || lower.starts_with("fwd:")
+        || value.starts_with("回复：")
+        || value.starts_with("转发：");
+    if already_prefixed {
+        value.into()
+    } else if prefix.ends_with('：') {
+        format!("{prefix}{value}")
+    } else {
+        format!("{prefix} {value}")
+    }
+}
+
+async fn send_message(
+    State(state): State<AppState>,
+    mutation: MutationSession,
+    Json(input): Json<ComposeInput>,
+) -> Result<axum::http::StatusCode, AppError> {
+    send_outgoing(
+        &state,
+        mutation.0.user_id,
+        input,
+        ThreadingHeaders::default(),
+    )
+    .await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{
@@ -826,6 +1135,8 @@ mod tests {
             .create(
                 owner.id,
                 AccountInput {
+                    protocol: Default::default(),
+                    auto_sync: false,
                     display_name: "Work".into(),
                     email: "me@example.com".into(),
                     username: "me@example.com".into(),
@@ -1024,178 +1335,4 @@ mod tests {
     fn sync_sequence_can_include_the_entire_mailbox() {
         assert_eq!(sync_sequence_start(100, None), 1);
     }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SyncResponse {
-    inserted: u32,
-    removed: u64,
-    automatic_failures: u32,
-    synced_at: i64,
-}
-
-async fn run_automatic_actions(
-    state: &AppState,
-    user_id: Uuid,
-    account_id: Uuid,
-    account_email: &str,
-    preferences: &MailPreferences,
-    mail: &crate::mail::ParsedMail,
-    mut outcome: RuleOutcome,
-) -> u32 {
-    if !mail.auto_forward_allowed {
-        outcome.forwards.clear();
-    }
-    if preferences.auto_forward_enabled
-        && mail.auto_forward_allowed
-        && let Some(address) = preferences.auto_forward_address.clone()
-    {
-        outcome.forwards.push(address);
-    }
-    let now = OffsetDateTime::now_utc().unix_timestamp();
-    let contact_allowed = if preferences.auto_reply_contacts_only {
-        ContactRepository::new(state.db.clone())
-            .contains_email(user_id, &mail.sender_email)
-            .await
-            .unwrap_or_else(|error| {
-                tracing::warn!(error = %error, "auto-reply contact lookup failed");
-                false
-            })
-    } else {
-        true
-    };
-    if preferences.is_auto_reply_active_at(now)
-        && preferences.applies_to_auto_reply_account(account_id)
-        && mail.auto_response_allowed
-        && contact_allowed
-        && !mail.sender_email.eq_ignore_ascii_case(account_email)
-    {
-        outcome
-            .auto_replies
-            .push(preferences.auto_reply_text.clone());
-    }
-    let mut failures = 0_u32;
-    let mut forwards = HashSet::new();
-    for address in outcome.forwards {
-        let address = address.to_ascii_lowercase();
-        if !forwards.insert(address.clone()) || address.eq_ignore_ascii_case(account_email) {
-            continue;
-        }
-        let subject = prefixed_subject(preferences.forward_prefix(), &mail.subject);
-        let sender = mail
-            .sender_name
-            .as_ref()
-            .map(|name| format!("{name} <{}>", mail.sender_email))
-            .unwrap_or_else(|| mail.sender_email.clone());
-        let body = format!(
-            "\n\n---------- Forwarded message ----------\nFrom: {sender}\nSubject: {}\n\n{}",
-            mail.subject, mail.body_text
-        );
-        if let Err(error) = send_outgoing(
-            state,
-            user_id,
-            ComposeInput {
-                account_id,
-                to: vec![address],
-                cc: Vec::new(),
-                bcc: Vec::new(),
-                subject,
-                text_body: body,
-                html_body: None,
-                editor_document: None,
-                attachments: Vec::new(),
-                signature_id: None,
-                apply_signature: true,
-            },
-            ThreadingHeaders {
-                automatic: Some(AutomaticMessageKind::Forward),
-                ..ThreadingHeaders::default()
-            },
-        )
-        .await
-        {
-            failures = failures.saturating_add(1);
-            tracing::warn!(error = %error, "automatic mail forward failed");
-        }
-    }
-    let mut replies = HashSet::new();
-    for body in outcome.auto_replies {
-        if !mail.auto_response_allowed || !replies.insert(body.clone()) {
-            continue;
-        }
-        let mut references = mail.references.clone();
-        if let Some(message_id) = mail.message_id.clone()
-            && !references.contains(&message_id)
-        {
-            references.push(message_id);
-        }
-        if let Err(error) = send_outgoing(
-            state,
-            user_id,
-            ComposeInput {
-                account_id,
-                to: vec![
-                    mail.reply_to_email
-                        .clone()
-                        .unwrap_or_else(|| mail.sender_email.clone()),
-                ],
-                cc: Vec::new(),
-                bcc: Vec::new(),
-                subject: preferences.auto_reply_subject_for(&mail.subject),
-                text_body: body,
-                html_body: None,
-                editor_document: None,
-                attachments: Vec::new(),
-                signature_id: None,
-                apply_signature: true,
-            },
-            ThreadingHeaders {
-                in_reply_to: mail.message_id.clone(),
-                references,
-                automatic: Some(AutomaticMessageKind::Reply),
-            },
-        )
-        .await
-        {
-            failures = failures.saturating_add(1);
-            tracing::warn!(error = %error, "automatic mail reply failed");
-        }
-    }
-    failures
-}
-
-fn prefixed_subject(prefix: &str, subject: &str) -> String {
-    let value = subject.trim();
-    if value.is_empty() {
-        return prefix.into();
-    }
-    let lower = value.to_ascii_lowercase();
-    let already_prefixed = lower.starts_with("re:")
-        || lower.starts_with("fw:")
-        || lower.starts_with("fwd:")
-        || value.starts_with("回复：")
-        || value.starts_with("转发：");
-    if already_prefixed {
-        value.into()
-    } else if prefix.ends_with('：') {
-        format!("{prefix}{value}")
-    } else {
-        format!("{prefix} {value}")
-    }
-}
-
-async fn send_message(
-    State(state): State<AppState>,
-    mutation: MutationSession,
-    Json(input): Json<ComposeInput>,
-) -> Result<axum::http::StatusCode, AppError> {
-    send_outgoing(
-        &state,
-        mutation.0.user_id,
-        input,
-        ThreadingHeaders::default(),
-    )
-    .await?;
-    Ok(axum::http::StatusCode::NO_CONTENT)
 }

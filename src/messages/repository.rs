@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, DatabaseTransaction, DerivePartialModel, EntityTrait,
-    FromQueryResult, IntoActiveModel, JoinType, QueryFilter, QueryOrder, QuerySelect,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, DerivePartialModel,
+    EntityTrait, FromQueryResult, IntoActiveModel, JoinType, QueryFilter, QueryOrder, QuerySelect,
     RelationTrait, Select, Set, TransactionTrait, sea_query::Expr,
 };
 use serde::Serialize;
@@ -185,32 +185,79 @@ impl MessageRepository {
         user_id: Uuid,
         filter: MessageFilter,
     ) -> Result<Vec<MessageSummary>, AppError> {
-        let mut query = message::Entity::find()
-            .filter(message::Column::UserId.eq(user_id.to_string()))
-            .filter(message::Column::Folder.eq(filter.folder));
-        if let Some(account_id) = filter.account_id {
-            query = query.filter(message::Column::AccountId.eq(account_id.to_string()));
+        self.list_before(user_id, filter, None).await
+    }
+
+    pub(super) async fn list_before(
+        &self,
+        user_id: Uuid,
+        filter: MessageFilter,
+        before: Option<Uuid>,
+    ) -> Result<Vec<MessageSummary>, AppError> {
+        let mut query = message::Entity::find().filter(message::Column::Folder.eq(filter.folder));
+        let mut sparse_hits = false;
+        // SQLite indexes include rowid as the last key. Break timestamp ties without OFFSET.
+        if let Some(id) = before {
+            query = query.filter(Expr::cust_with_values(
+                "(received_at,rowid) < (SELECT received_at,rowid FROM messages WHERE id=? AND user_id=?)",
+                [id.to_string(), user_id.to_string()],
+            ));
         }
+        // Use the exact predicates of the partial indexes (not bound booleans).
         if filter.unread {
-            query = query.filter(message::Column::IsRead.eq(false));
+            query = query.filter(Expr::cust("is_read=0"));
         }
         if filter.starred {
-            query = query.filter(message::Column::IsStarred.eq(true));
+            query = query.filter(Expr::cust("is_starred=1"));
         }
         if filter.has_attachment {
-            query = query.filter(message::Column::AttachmentCount.gt(0));
+            query = query.filter(Expr::cust("attachment_count>0"));
         }
         if let Some(search) = filter.query.filter(|value| !value.is_empty()) {
-            query = query.filter(
-                Condition::any()
-                    .add(message::Column::Subject.contains(&search))
-                    .add(message::Column::SenderName.contains(&search))
-                    .add(message::Column::SenderEmail.contains(&search))
-                    .add(message::Column::Preview.contains(&search)),
-            );
+            // Quote FTS syntax: the search box accepts literal text, not a query language.
+            if search.chars().count() >= 3 && !search.contains('\0') {
+                let phrase = format!("\"{}\"", search.replace('"', "\"\""));
+                // Probe at most 513 matches. For rare terms, sorting a small set of rowids
+                // is cheaper than scanning a user's entire mailbox in date order.
+                sparse_hits = self
+                    .db
+                    .connection()
+                    .query_one_raw(super::offline::sql(
+                        "SELECT 1 FROM mail_search WHERE mail_search MATCH ? LIMIT 1 OFFSET 512",
+                        [phrase.clone().into()],
+                    ))
+                    .await?
+                    .is_none();
+                query = query.filter(Expr::cust_with_values(
+                    "messages.rowid IN (SELECT rowid FROM mail_search WHERE mail_search MATCH ?)",
+                    [phrase],
+                ));
+            } else {
+                // Trigrams cannot represent one or two characters (common CJK names).
+                query = query.filter(Expr::cust_with_values(
+                    "(instr(lower(subject),?) OR instr(lower(sender_name),?) OR instr(lower(sender_email),?) OR instr(lower(preview),?) OR instr(lower(body_text),?))",
+                    std::iter::repeat_n(search.to_ascii_lowercase(),5)));
+            }
+        }
+        if sparse_hits {
+            // SQLite unary + disqualifies the ordering index, not the ownership predicate.
+            // Both operands are TEXT UUIDs. Keep the account and user checks on every path.
+            query = query.filter(Expr::cust_with_values("+user_id=?", [user_id.to_string()]));
+            if let Some(account_id) = filter.account_id {
+                query = query.filter(Expr::cust_with_values(
+                    "+account_id=?",
+                    [account_id.to_string()],
+                ));
+            }
+        } else {
+            query = query.filter(message::Column::UserId.eq(user_id.to_string()));
+            if let Some(account_id) = filter.account_id {
+                query = query.filter(message::Column::AccountId.eq(account_id.to_string()));
+            }
         }
         query
             .order_by_desc(message::Column::ReceivedAt)
+            .order_by_desc(Expr::cust("messages.rowid"))
             .limit(filter.limit.min(200))
             .into_partial_model::<SummaryRow>()
             .all(self.db.connection())
@@ -298,6 +345,14 @@ impl MessageRepository {
         })
     }
 
+    pub(super) async fn summary(&self, user: Uuid, id: Uuid) -> Result<MessageSummary, AppError> {
+        Self::owned_message(user, id)
+            .into_partial_model::<SummaryRow>()
+            .one(self.db.connection())
+            .await?
+            .ok_or(AppError::NotFound)?
+            .try_into()
+    }
     pub async fn update_flags(
         &self,
         user_id: Uuid,
@@ -315,7 +370,13 @@ impl MessageRepository {
             update = update.col_expr(message::Column::IsStarred, Expr::value(value));
         }
         let transaction = self.db.connection().begin().await?;
-        update.exec(&transaction).await?;
+        // A newer local edit wins over an older, in-flight legacy remote-first PATCH.
+        update
+            .filter(Expr::cust(
+                "NOT EXISTS(SELECT 1 FROM pending_flags WHERE message_id=messages.id)",
+            ))
+            .exec(&transaction)
+            .await?;
         let summary = Self::owned_message(user_id, id)
             .into_partial_model::<SummaryRow>()
             .one(&transaction)
@@ -373,6 +434,24 @@ impl MessageRepository {
             .filter(message::Column::Uid.eq(uid))
             .one(&transaction)
             .await?;
+        // Before UIDVALIDITY was persisted, a reused UID could overwrite an unrelated
+        // offline message. Keep the old copy unless Message-ID confirms its identity.
+        let existing = match existing {
+            Some(old)
+                if old.uid_validity.is_none()
+                    && uid_validity.is_some()
+                    && (old.message_id.is_none() || old.message_id != mail.message_id) =>
+            {
+                transaction
+                    .execute_raw(super::offline::sql(
+                        "UPDATE messages SET uid=-rowid WHERE id=?",
+                        [old.id.into()],
+                    ))
+                    .await?;
+                None
+            }
+            other => other,
+        };
         if let Some(existing) = existing {
             let message_id = existing.id.clone();
             let validity_changed = existing.uid_validity.is_some()
@@ -396,8 +475,18 @@ impl MessageRepository {
             active.body_text = Set(mail.body_text.clone());
             active.body_html = Set(mail.body_html.clone());
             active.received_at = Set(mail.received_at);
-            active.is_read = Set(is_read);
-            active.is_starred = Set(is_starred);
+            // Re-fetching a body must not overwrite a newer local edit.
+            if transaction
+                .query_one_raw(super::offline::sql(
+                    "SELECT 1 FROM pending_flags WHERE message_id=?",
+                    [message_id.clone().into()],
+                ))
+                .await?
+                .is_none()
+            {
+                active.is_read = Set(is_read);
+                active.is_starred = Set(is_starred);
+            }
             active.attachment_count = Set(mail.attachment_count as i32);
             active.raw_size = Set(i64::try_from(mail.raw_size).map_err(AppError::internal)?);
             active.is_promotional = Set(mail.is_promotional);

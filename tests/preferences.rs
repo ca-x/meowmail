@@ -214,6 +214,8 @@ async fn vacation_reply_preferences_round_trip_and_validate_schedule() {
 
 fn account(display_name: &str, email: &str) -> AccountInput {
     AccountInput {
+        protocol: Default::default(),
+        auto_sync: false,
         display_name: display_name.into(),
         email: email.into(),
         username: email.into(),

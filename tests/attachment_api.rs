@@ -41,6 +41,8 @@ async fn attachment_metadata_and_content_are_scoped_to_the_message_owner() {
         .create(
             owner.id,
             AccountInput {
+                protocol: Default::default(),
+                auto_sync: false,
                 display_name: "Work".into(),
                 email: "me@example.com".into(),
                 username: "me@example.com".into(),
@@ -173,6 +175,7 @@ JVBERi0xLjQK\r\n\
     let owner_cookie = login(&app, "admin", "correct horse battery staple").await;
     let member_cookie = login(&app, "member", "member password").await;
 
+    check_offline_mail(&app, &owner_cookie, &member_cookie, message.id).await;
     let detail = app
         .clone()
         .oneshot(get_request(
@@ -224,6 +227,11 @@ JVBERi0xLjQK\r\n\
     )
     .unwrap();
     assert_eq!(detail_after_sync["attachments"][0]["id"], attachment_id);
+    assert_eq!(
+        detail_after_sync["isRead"], true,
+        "refresh keeps a pending local edit"
+    );
+    assert_eq!(detail_after_sync["isStarred"], true);
     let path = format!(
         "/api/v1/messages/{}/attachments/{attachment_id}",
         message.id
@@ -260,6 +268,7 @@ JVBERi0xLjQK\r\n\
 
 struct LoginSession {
     cookie: String,
+    csrf: String,
 }
 
 async fn login(app: &Router, username: &str, password: &str) -> LoginSession {
@@ -286,7 +295,38 @@ async fn login(app: &Router, username: &str, password: &str) -> LoginSession {
             .next()
             .unwrap()
             .to_owned(),
+        csrf: response_json(response).await["csrfToken"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
     }
+}
+
+async fn response_json(response: axum::response::Response) -> Value {
+    assert_eq!(response.status(), StatusCode::OK);
+    serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
+}
+
+async fn mutate(
+    app: &Router,
+    user: &LoginSession,
+    method: &str,
+    path: &str,
+    body: Value,
+) -> axum::response::Response {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, &user.cookie)
+        .header("x-csrf-token", &user.csrf)
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    app.clone().oneshot(request).await.unwrap()
+}
+
+async fn get_json(app: &Router, user: &LoginSession, path: &str) -> Value {
+    response_json(app.clone().oneshot(get_request(path, user)).await.unwrap()).await
 }
 
 fn get_request(path: &str, session: &LoginSession) -> Request<Body> {
@@ -318,4 +358,79 @@ async fn create_local_user(state: &AppState, username: &str, password: &str) {
     .insert(state.db.connection())
     .await
     .unwrap();
+}
+
+async fn check_offline_mail(app: &Router, owner: &LoginSession, other: &LoginSession, id: Uuid) {
+    use serde_json::json;
+    let inbox = "/api/v1/messages?q=review";
+    assert_eq!(get_json(app, other, inbox).await, json!([]));
+    assert_eq!(get_json(app, owner, inbox).await[0]["id"], id.to_string());
+    assert_eq!(
+        get_json(app, owner, "/api/v1/messages?q=%22%20OR%20%22").await,
+        json!([])
+    );
+    let first = get_json(app, owner, "/api/v1/messages?limit=1").await;
+    let next = format!(
+        "/api/v1/messages?limit=1&before={}",
+        first[0]["id"].as_str().unwrap()
+    );
+    assert_eq!(get_json(app, owner, &next).await[0]["id"], id.to_string());
+    let flags = format!("/api/v1/messages/{id}/local");
+    let status = "/api/v1/mail-status";
+    assert_eq!(
+        get_json(app, owner, status).await,
+        json!({"unread":1,"pending":0})
+    );
+    assert_eq!(
+        mutate(app, other, "PATCH", &flags, json!({"isRead":true}))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    for change in [
+        json!({"isRead":true}),
+        json!({"isStarred":false}),
+        json!({"isStarred":true}),
+    ] {
+        assert_eq!(
+            mutate(app, owner, "PATCH", &flags, change).await.status(),
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        get_json(app, owner, status).await,
+        json!({"unread":0,"pending":1})
+    );
+    assert_eq!(
+        get_json(app, other, status).await,
+        json!({"unread":0,"pending":0})
+    );
+    let todos = "/api/v1/todos";
+    let input = json!({"title":"Follow up","messageId":id,"due":"2026-12-28"});
+    assert_eq!(
+        mutate(app, other, "POST", todos, input.clone())
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        mutate(app, owner, "POST", todos, input).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(get_json(app, other, todos).await, json!([]));
+    let todo = get_json(app, owner, todos).await;
+    let path = format!("{todos}/{}", todo[0]["id"].as_str().unwrap());
+    assert_eq!(
+        mutate(app, other, "PATCH", &path, json!({"done":true}))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        mutate(app, owner, "PATCH", &path, json!({"done":true}))
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(get_json(app, owner, todos).await[0]["done"], true);
 }

@@ -12,7 +12,9 @@ pub mod mcp;
 pub mod messages;
 pub mod notifications;
 pub mod preferences;
+mod pst;
 pub mod security;
+mod todos;
 pub mod users;
 pub mod web;
 
@@ -48,6 +50,7 @@ pub struct AppState {
     pub db: Database,
     pub vault: CredentialVault,
     pub sessions: SessionStore,
+    pub mail_authorizations: accounts::Authorizations,
     pub oidc: Option<OidcService>,
     pub notifications: NotificationRunner,
     pub mcp_limits: McpRateLimiter,
@@ -90,12 +93,14 @@ impl AppState {
             db,
             vault,
             sessions: SessionStore::default(),
+            mail_authorizations: Default::default(),
             oidc,
             notifications,
             mcp_limits: McpRateLimiter::default(),
             mailbox_locks: MailboxLocks::default(),
             password_locks: MailboxLocks::default(),
         };
+        messages::spawn_sync(state.clone());
         messages::spawn_scheduled_draft_runner(state.clone());
         Ok(state)
     }
@@ -109,6 +114,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(calendar::routes())
         .merge(cleanup::routes())
         .merge(contacts::routes())
+        .merge(todos::routes())
         .merge(accounts::routes())
         .merge(messages::routes())
         .merge(messages::draft_routes())
@@ -118,11 +124,17 @@ pub fn build_router(state: AppState) -> Router {
         .merge(users::routes());
 
     Router::new()
-        .nest("/api/v1", api)
-        .merge(mcp::protocol_routes(state.clone()))
+        .nest(
+            "/api/v1",
+            api.layer(RequestBodyLimitLayer::new(16 * 1024 * 1024))
+                .merge(pst::routes()),
+        )
+        .merge(
+            mcp::protocol_routes(state.clone()).layer(RequestBodyLimitLayer::new(16 * 1024 * 1024)),
+        )
         .fallback(web::serve)
         .layer(middleware::from_fn(security_headers))
-        .layer(RequestBodyLimitLayer::new(16 * 1024 * 1024))
+        .layer(RequestBodyLimitLayer::new(128 * 1024 * 1024))
         .layer(CompressionLayer::new())
         .layer(CatchPanicLayer::new())
         .layer(TraceLayer::new_for_http())

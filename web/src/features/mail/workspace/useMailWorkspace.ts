@@ -43,6 +43,16 @@ export function useMailWorkspace({ activeView, onLoggedOut }: { activeView: "mai
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const searchRef = useRef<HTMLInputElement>(null)
   const selectedIdRef = useRef<string | null>(null)
+  const [more, setMore] = useState(false)
+  const [{ pending, unread }, setCounts] = useState({ pending: 0, unread: 0 })
+  const countsRevision = useRef(0)
+  const refreshCounts = useCallback(() => {
+    const revision = ++countsRevision.current
+    api.mailStatus(activeAccountId).then((counts) => {
+      if (revision === countsRevision.current) setCounts(counts)
+    }).catch(() => {})
+  }, [activeAccountId])
+  const detailRequest = useRef<AbortController | null>(null)
   const listRequest = useRef<AbortController | null>(null)
   const deletingRef = useRef(false)
 
@@ -74,7 +84,7 @@ export function useMailWorkspace({ activeView, onLoggedOut }: { activeView: "mai
     })
   }, [])
 
-  const loadMessages = useCallback(async () => {
+  const loadMessages = useCallback(async (before?: string) => {
     listRequest.current?.abort()
     if (filter === "drafts") {
       setLoading(false)
@@ -82,16 +92,23 @@ export function useMailWorkspace({ activeView, onLoggedOut }: { activeView: "mai
     }
     const request = new AbortController()
     listRequest.current = request
-    setLoading(true)
+    if (!before) setLoading(true)
     try {
-      const params = new URLSearchParams({ folder: filter === "sent" ? "Sent" : "INBOX", limit: "120" })
+      const params = new URLSearchParams({ folder: filter === "sent" ? "Sent" : "INBOX", limit: "121" })
+      if (before) params.set("before", before)
       if (activeAccountId) params.set("accountId", activeAccountId)
       if (filter === "unread") params.set("unread", "true")
       if (filter === "starred") params.set("starred", "true")
       if (filter === "attachments") params.set("hasAttachment", "true")
       if (query) params.set("q", query)
-      const next = await api.messages(params, request.signal)
+      const page = await api.messages(params, request.signal)
       if (request.signal.aborted) return
+      const next = page.slice(0, 120)
+      setMore(page.length > next.length)
+      if (before) {
+        setMessages((items) => [...items, ...next])
+        return
+      }
       setMessages(next)
       setSelectedMessageIds((selected) => {
         if (!selected.size) return selected
@@ -113,6 +130,10 @@ export function useMailWorkspace({ activeView, onLoggedOut }: { activeView: "mai
     }
   }, [activeAccountId, filter, notify, query])
 
+  const loadMore = () => {
+    const last = messages.at(-1)
+    if (last) void loadMessages(last.id)
+  }
   const refreshMessages = useRef<typeof loadMessages | null>(null)
 
   const loadDrafts = useCallback(async () => {
@@ -123,7 +144,10 @@ export function useMailWorkspace({ activeView, onLoggedOut }: { activeView: "mai
     }
   }, [notify])
 
-  const selectMessage = useCallback(async (message: MessageSummary) => {
+  const selectMessage = useCallback(async (message: Pick<MessageSummary, "id">) => {
+    detailRequest.current?.abort()
+    const request = new AbortController()
+    detailRequest.current = request
     setSidebarOpen(false)
     selectedIdRef.current = message.id
     setSelectedId(message.id)
@@ -131,26 +155,49 @@ export function useMailWorkspace({ activeView, onLoggedOut }: { activeView: "mai
     setDetailLoading(true)
     try {
       const loadedThread = mailPreferences.conversationMode
-        ? await api.messageThread(message.id)
-        : [await api.message(message.id)]
-      if (selectedIdRef.current !== message.id) return
+        ? await api.messageThread(message.id, request.signal)
+        : [await api.message(message.id, request.signal)]
+      if (request.signal.aborted || selectedIdRef.current !== message.id) return
       const selected = loadedThread.find((item) => item.id === message.id)
-      const loaded = selected ?? await api.message(message.id)
-      if (selectedIdRef.current !== message.id) return
+      const loaded = selected ?? await api.message(message.id, request.signal)
+      if (request.signal.aborted || selectedIdRef.current !== message.id) return
       setThread(selected ? loadedThread : [...loadedThread, loaded])
       setDetail(loaded)
+      setDetailLoading(false)
       if (!loaded.isRead) {
         const updated = await api.updateMessage(loaded.id, { isRead: true })
+        refreshCounts()
         setMessages((items) => items.map((item) => item.id === updated.id ? updated : item))
         setDetail((value) => value?.id === updated.id ? { ...value, isRead: updated.isRead } : value)
         setThread((items) => items.map((item) => item.id === updated.id ? { ...item, isRead: true } : item))
       }
     } catch {
-      if (selectedIdRef.current === message.id) notify("genericError", undefined, "error")
+      if (!request.signal.aborted && selectedIdRef.current === message.id) notify("genericError", undefined, "error")
     } finally {
-      if (selectedIdRef.current === message.id) setDetailLoading(false)
+      if (!request.signal.aborted && selectedIdRef.current === message.id) setDetailLoading(false)
     }
-  }, [mailPreferences.conversationMode, notify])
+  }, [mailPreferences.conversationMode, notify, refreshCounts])
+
+  useEffect(() => () => detailRequest.current?.abort(), [])
+  const automatic = accounts.some((account) => account.autoSync)
+  useEffect(() => {
+    refreshCounts()
+    const refresh = () => {
+      if (document.hidden) return
+      refreshCounts()
+      if (automatic && !selectedIdRef.current && !selectedMessageIds.size && !query && messages.length <= 120) {
+        void refreshMessages.current?.()
+      }
+    }
+    const timer = window.setInterval(refresh, 60_000)
+    document.addEventListener("visibilitychange", refresh)
+    window.addEventListener("online", refresh)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener("visibilitychange", refresh)
+      window.removeEventListener("online", refresh)
+    }
+  }, [automatic, messages.length, query, refreshCounts, selectedMessageIds.size])
 
   useEffect(() => { selectedIdRef.current = selectedId }, [selectedId])
   useEffect(() => { loadAccounts().catch(() => notify("genericError", undefined, "error")) }, [loadAccounts, notify])
@@ -243,35 +290,43 @@ export function useMailWorkspace({ activeView, onLoggedOut }: { activeView: "mai
   const toggleStar = useCallback(async (message: MessageSummary) => {
     const updated = await api.updateMessage(message.id, { isStarred: !message.isStarred }).catch(() => null)
     if (!updated) return notify("genericError", undefined, "error")
+    refreshCounts()
     setMessages((items) => items.map((item) => item.id === updated.id ? updated : item))
     setDetail((value) => value?.id === updated.id ? { ...value, isStarred: updated.isStarred } : value)
     setThread((items) => items.map((item) => item.id === updated.id ? { ...item, isStarred: updated.isStarred } : item))
-  }, [notify])
+  }, [notify, refreshCounts])
 
   const toggleRead = useCallback(async () => {
     if (!detail) return
     const updated = await api.updateMessage(detail.id, { isRead: !detail.isRead }).catch(() => null)
     if (!updated) return notify("genericError", undefined, "error")
+    refreshCounts()
     setDetail((value) => value?.id === updated.id ? { ...value, isRead: updated.isRead } : value)
     setThread((items) => items.map((item) => item.id === updated.id ? { ...item, isRead: updated.isRead } : item))
     setMessages((items) => items.map((item) => item.id === updated.id ? updated : item))
-  }, [detail, notify])
+  }, [detail, notify, refreshCounts])
 
   const sync = useCallback(async () => {
     if (!accounts.length || syncing || deletingRef.current) return
     setSyncing(true)
     try {
       const targets = activeAccount ? [activeAccount] : accounts
-      const results = await Promise.all(targets.map((account) => api.syncAccount(account.id)))
-      const count = results.reduce((total, result) => total + result.inserted, 0)
+      const results = await Promise.allSettled(targets.map((account) => api.syncAccount(account.id)))
+      const count = results.reduce((total, result) => total + (result.status === "fulfilled" ? result.value.inserted : 0), 0)
+      const failures = results.filter((result) => result.status === "rejected")
+      refreshCounts()
       await Promise.all([loadAccounts(), refreshMessages.current?.()])
+      if (failures.length) {
+        const busy = targets.length === 1 && failures[0].reason instanceof ApiError && failures[0].reason.status === 409
+        return notify(busy ? "mailboxBusy" : "syncUnavailable", { failed: failures.length, count }, "error")
+      }
       notify(count > 0 ? "refreshed" : "noNewMail", { count })
     } catch (error) {
       notify(error instanceof ApiError && error.status === 409 ? "mailboxBusy" : "genericError", undefined, "error")
     } finally {
       setSyncing(false)
     }
-  }, [accounts, activeAccount, loadAccounts, notify, syncing])
+  }, [accounts, activeAccount, loadAccounts, notify, refreshCounts, syncing])
 
   const refreshAttachments = useCallback(async () => {
     if (!detail || refreshingAttachments || deletingRef.current) return
@@ -448,7 +503,7 @@ export function useMailWorkspace({ activeView, onLoggedOut }: { activeView: "mai
   }, [notify, onLoggedOut])
 
   return {
-    accounts, setAccounts, activeAccountId, activeAccount, messages, drafts, mailPreferences, setMailPreferences,
+    pending, unread, more, loadMore, accounts, setAccounts, activeAccountId, activeAccount, messages, drafts, mailPreferences, setMailPreferences,
     selectedId, selectedMessageIds, detail, thread, filter, query, search, setSearch, loading, detailLoading, syncing, refreshingAttachments, deleting,
     draftBusyId, composeDraft, setComposeDraft, settingsOpen, setSettingsOpen, contactsOpen, setContactsOpen, accountManagerOpen, setAccountManagerOpen, accountDialog, setAccountDialog,
     mobileView, setMobileView, sidebarOpen, setSidebarOpen, searchRef, notify, loadAccounts, loadDrafts,

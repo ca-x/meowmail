@@ -59,10 +59,10 @@ impl EmailDraftStatus {
     }
 }
 
-impl TryFrom<&str> for EmailDraftStatus {
-    type Error = AppError;
+impl std::str::FromStr for EmailDraftStatus {
+    type Err = AppError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "draft" => Ok(Self::Draft),
             "sending" => Ok(Self::Sending),
@@ -432,7 +432,7 @@ impl TryFrom<email_draft::Model> for EmailDraft {
             apply_signature: model.apply_signature,
             scheduled_at: model.scheduled_at,
             last_error: model.last_error,
-            status: EmailDraftStatus::try_from(model.status.as_str())?,
+            status: model.status.parse()?,
             created_at: model.created_at,
             updated_at: model.updated_at,
         })

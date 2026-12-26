@@ -63,7 +63,7 @@ export function AccountServerSettings({ input, onChange }: Pick<AccountIdentityF
 
   return (
     <section className="account-form-section account-server-grid" aria-label={t("serverSettings")}>
-      <ServerFields title={t("imapServer")} value={input.imap} onChange={(imap) => onChange({ ...input, imap })} />
+      <ServerFields fixedTls={input.protocol === "jmap"} title={input.protocol === "jmap" ? "JMAP · HTTPS" : input.protocol === "pop3" ? "POP3" : t("imapServer")} value={input.imap} onChange={(imap) => onChange({ ...input, imap })} />
       <ServerFields title={t("smtpServer")} value={input.smtp} onChange={(smtp) => onChange({ ...input, smtp })} />
     </section>
   )
@@ -123,7 +123,8 @@ function PasswordField({ label, labelTooltip, placeholder, value, onChange, requ
   )
 }
 
-function ServerFields({ title, value, onChange }: {
+function ServerFields({ title, value, onChange, fixedTls }: {
+  fixedTls?: boolean
   title: string
   value: AccountInput["imap"]
   onChange: (value: AccountInput["imap"]) => void
@@ -137,6 +138,7 @@ function ServerFields({ title, value, onChange }: {
       <div className="account-server-row">
         <NumberInput label={`${t("port")} · ${t("required")}`} placeholder={t("portPlaceholder")} value={value.port} onChange={(port) => onChange({ ...value, port })} min={1} max={65_535} isIntegerOnly hasClear width="100%" />
         <Selector
+          isDisabled={fixedTls}
           label={t("security")}
           value={value.security}
           onChange={(security) => onChange({ ...value, security: security as ConnectionSecurity })}

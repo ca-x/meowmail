@@ -15,7 +15,8 @@ RUN npm run build
 FROM rust:1.99.1-bookworm AS rust-builder
 
 WORKDIR /src
-ENV RUSTUP_TOOLCHAIN=1.94.0
+ENV RUSTUP_TOOLCHAIN=1.101.0
+RUN rustup toolchain install 1.101.0 --profile minimal
 COPY . ./
 COPY --from=web-builder /src/web/dist /src/web/dist
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \

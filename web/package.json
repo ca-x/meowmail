@@ -1,6 +1,6 @@
 {
   "name": "meowmail-web",
-  "version": "0.7.6",
+  "version": "0.8.0",
   "private": true,
   "type": "module",
   "packageManager": "npm@12.0.1",
@@ -12,14 +12,14 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
-    "@astryxdesign/core": "0.1.8",
-    "@astryxdesign/theme-butter": "0.1.8",
+    "@astryxdesign/core": "0.2.0",
+    "@astryxdesign/theme-butter": "0.2.0",
     "@astryxdesign/theme-chocolate": "0.2.0",
-    "@astryxdesign/theme-gothic": "0.1.8",
-    "@astryxdesign/theme-matcha": "0.1.8",
-    "@astryxdesign/theme-neutral": "0.1.8",
-    "@astryxdesign/theme-stone": "0.1.8",
-    "@astryxdesign/theme-y2k": "0.1.8",
+    "@astryxdesign/theme-gothic": "0.2.0",
+    "@astryxdesign/theme-matcha": "0.2.0",
+    "@astryxdesign/theme-neutral": "0.2.0",
+    "@astryxdesign/theme-stone": "0.2.0",
+    "@astryxdesign/theme-y2k": "0.2.0",
     "@file-viewer/web-full": "^3.3.5",
     "@fullcalendar/core": "^6.1.21",
     "@fullcalendar/daygrid": "^6.1.21",
@@ -32,7 +32,7 @@
     "react-dom": "19.2.8"
   },
   "devDependencies": {
-    "@astryxdesign/cli": "0.1.8",
+    "@astryxdesign/cli": "0.2.0",
     "@file-viewer/vite-plugin": "^3.3.5",
     "@playwright/test": "1.62.0",
     "@testing-library/jest-dom": "7.0.0",
@@ -45,5 +45,12 @@
     "typescript": "7.0.2",
     "vite": "8.1.7",
     "vitest": "4.1.12"
+  },
+  "overrides": {
+    "domutils": "4.1.2",
+    "dompurify": "3.5.2",
+    "ws": "8.23.4",
+    "engine.io": "6.6.13",
+    "parse5": "8.1.1"
   }
 }
