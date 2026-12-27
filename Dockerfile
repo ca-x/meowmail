@@ -12,7 +12,7 @@ RUN --mount=type=cache,target=/root/.npm,sharing=locked \
 COPY web/ ./
 RUN npm run build
 
-FROM rust:1.99.1-bookworm AS rust-builder
+FROM rust:1.100.1-bookworm AS rust-builder
 
 WORKDIR /src
 ENV RUSTUP_TOOLCHAIN=1.101.0
