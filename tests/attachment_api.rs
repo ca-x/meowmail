@@ -6,14 +6,16 @@ use axum::{
 use http_body_util::BodyExt;
 use meowmail::{
     AppState,
-    accounts::{AccountInput, AccountRepository, ConnectionSecurity, ProxyInput, ServerConfig},
+    accounts::{
+        AccountInput, AccountRepository, ConnectionSecurity, MailAccount, ProxyInput, ServerConfig,
+    },
     build_router,
     config::Config,
     db::entities::user,
     mail::parse_message,
     messages::{MessageRepository, NewMessage},
     security::hash_secret,
-    users::UserRepository,
+    users::{PublicUser, UserRepository},
 };
 use sea_orm::{ActiveModelTrait, Set};
 use serde_json::Value;
@@ -21,9 +23,7 @@ use time::OffsetDateTime;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-#[tokio::test]
-async fn attachment_metadata_and_content_are_scoped_to_the_message_owner() {
-    let directory = tempfile::tempdir().unwrap();
+async fn inbox(directory: &tempfile::TempDir) -> (AppState, PublicUser, MailAccount) {
     let state = AppState::initialize(
         Config::new(
             "correct horse battery staple".into(),
@@ -63,6 +63,44 @@ async fn attachment_metadata_and_content_are_scoped_to_the_message_owner() {
         )
         .await
         .unwrap();
+    (state, owner, account)
+}
+
+#[tokio::test]
+async fn concurrent_inbox_writes_store_each_uid_once_without_lock_errors() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, owner, account) = inbox(&directory).await;
+    let repository = MessageRepository::new(state.db.clone());
+    let mail = parse_message(
+        b"From: alice@example.com\r\nSubject: Sync\r\n\r\nHello",
+        2_000_000_000,
+    )
+    .unwrap();
+    for first_sync in [true, false] {
+        let deliveries = (1..=10).map(|uid| {
+            repository.insert_if_new(
+                owner.id,
+                &account,
+                NewMessage {
+                    folder: "INBOX".into(),
+                    uid,
+                    uid_validity: Some(1001),
+                    mail: mail.clone(),
+                    is_read: false,
+                    is_starred: false,
+                },
+            )
+        });
+        for delivery in futures_util::future::join_all(deliveries).await {
+            assert_eq!(delivery.unwrap().created, first_sync);
+        }
+    }
+}
+
+#[tokio::test]
+async fn attachment_metadata_and_content_are_scoped_to_the_message_owner() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, owner, account) = inbox(&directory).await;
     let repository = MessageRepository::new(state.db.clone());
     let initial = parse_message(
         b"From: Alice <alice@example.com>\r\nTo: me@example.com\r\nSubject: Handbook\r\n\r\nPlease review.\r\n",

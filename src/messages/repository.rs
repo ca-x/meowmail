@@ -426,7 +426,16 @@ impl MessageRepository {
             subject: mail.subject.clone(),
             preview: mail.preview.clone(),
         };
-        let transaction = self.db.connection().begin().await?;
+        // Reserve the SQLite writer before checking the UID. A deferred WAL
+        // snapshot cannot be upgraded if another inbox commits in between.
+        let transaction = self
+            .db
+            .connection()
+            .begin_with_options(sea_orm::TransactionOptions {
+                sqlite_transaction_mode: Some(sea_orm::SqliteTransactionMode::Immediate),
+                ..Default::default()
+            })
+            .await?;
         let existing = message::Entity::find()
             .filter(message::Column::UserId.eq(user_id.to_string()))
             .filter(message::Column::AccountId.eq(account.id.to_string()))

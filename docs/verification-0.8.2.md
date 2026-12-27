@@ -1,6 +1,28 @@
-# 妙邮 v0.8.1 实测记录
+# 妙邮 v0.8.2 实测记录
 
-v0.8.0 在模拟 Gmail 登录时出现 IMAP 握手超时，安装包和镜像发布已取消。正式版本为 **v0.8.1**，修正了 XOAUTH2 处理欢迎消息的顺序。下面的初次性能对比保留实测时版本号；此修复未改动索引或列表查询。收发及回写用 v0.8.1 重测。
+两次发版前测试发现并修复了问题：v0.8.0 的 Gmail XOAUTH2 握手超时、v0.8.1 的多账户同时收信锁冲突。这两版的安装包和镜像发布均已取消。下文保留初次性能测试所用版本号；两次修复不改变索引或列表查询。
+
+## 三个账户并发收信
+
+对同一组本机 TLS 测试邮箱（IMAP、POP3、JMAP）分别执行手动与自动同步。每轮从空数据库开始。v0.8.1 的 SQLite WAL 事务先查 UID 再尝试写入，遇到其他账户先提交时返回 `database is locked`（5 / 517）。v0.8.2 仅在每封邮件落库时用 `BEGIN IMMEDIATE` 先取得写入权再查 UID，网络请求仍并行。
+
+| 用例 | v0.8.1 | v0.8.2 |
+| --- | --- | --- |
+| 并发手动刷新，每账户取 50 封 | 500 / 200 / 500，第三轮才收齐 | 200 / 200 / 200，首轮 150 封，之后两轮各新增 0 封 |
+| 启用自动同步，每账户 241 封 | 89.7 秒收齐 723 封 | 30.2 秒收齐 723 封 |
+| POP3 RETR / JMAP 下载次数 | 242 / 243 | 241 / 241 |
+
+计时从配置完成至三个账户均有同步时间、未读数达到 723 为止，**包括等待后台调度**。这是两轮重试被消除，并非网络带宽提升。IMAP 分两批收取（200 + 41）。关闭邮件服务、重启妙邮后按正文与附件联合筛选，逐字节核对附件：
+
+```text
+auto sync, elapsed 30.2s {'unread': 723, 'pending': 0}
+imap messages: 241 2nd sync new: 0
+pop3 messages: 241 2nd sync new: 0
+jmap messages: 241 2nd sync new: 0
+offline after restart: inbox 723 full text + attachment filter 3 attachments read byte-exact 3/3
+```
+
+回归用例 `cargo test --locked --test attachment_api concurrent_inbox_writes`：并发写入 10 个 UID 再重放，旧实现报错（5），新实现首轮全部新增、重放时均未新增。
 
 ## 6 万封邮件：列表和搜索
 
@@ -37,7 +59,7 @@ identical, speedup: 1436.0
 
 ## 断外网、重启、恢复连接
 
-隔离测试实例用临时 CA 信任本机 TLS 邮件服务，未改生产包的信任设置。每个协议取信两次，停止邮件服务后搜索、阅读并反复修改已读和星标，重启妙邮，再恢复邮件服务。等待后台重试并回拉验证。以下为运行输出节选：
+v0.8.2 隔离测试实例用临时 CA 信任本机 TLS 邮件服务，未改生产包的信任设置。每个协议取信两次，停止邮件服务后搜索、阅读并反复修改已读和星标，重启妙邮，再恢复邮件服务。等待后台重试并回拉验证。以下为运行输出节选：
 
 ```text
 imap sync newly stored [1, 0]
@@ -61,7 +83,7 @@ JMAP Email/set
 ## Google / Microsoft 授权：测试替身与真实服务的区别
 
 1. 测试实例生成 Google、Microsoft 的授权地址，使用 PKCE S256；取消后返回 303，同一 state 再次使用返回 403。
-2. 在**独立测试副本**中把令牌、用户资料、邮件端点改为本机 TLS 测试服务，使用虚拟账户。测试服务校验 PKCE、刷新令牌轮换、Gmail IMAP / SMTP 的 XOAUTH2、Graph 分页、原始邮件下载、标记 PATCH 与 `sendMail` 请求。未使用真实服务商账号，不能证明云端配置、租户策略或投递成功。
+2. 在 v0.8.2 **独立测试副本**中把令牌、用户资料、邮件端点改为本机 TLS 测试服务，使用虚拟账户。测试服务校验 PKCE、刷新令牌轮换、Gmail IMAP / SMTP 的 XOAUTH2、Graph 分页、原始邮件下载、标记 PATCH 与 `sendMail` 请求。未使用真实服务商账号，不能证明云端配置、租户策略或投递成功。
 3. 旧握手未先消费 IMAP 的 `* OK` 欢迎消息，等不到 SASL 交换结束。修复后，隐式 TLS 仅读取一次欢迎消息，STARTTLS 不重复读取；收到 `* BYE` 会在发出认证前退出。回归测试在 `src/mail/imap.rs`。
 
 ```text
@@ -81,7 +103,7 @@ simulated Gmail and Graph PASS
 
 Chromium 访问真实 API：登录、列表从 120 封加载至 240 封、查询并查看正文、从邮件创建带截止日的待办并勾选、查看日历、识别 iCloud、打开测试 PST 并按纯文本显示脚本样例。1440 px 桌面和 390 px 手机视口未出现横向溢出。PST 为只读预览，不导入邮箱或附件。
 
-- Rust：`cargo test --locked` 82 项通过；`cargo fmt`、`cargo clippy --locked --all-targets --all-features -- -D warnings` 通过。
+- Rust：`cargo test --locked` 83 项通过；`cargo fmt`、`cargo clippy --locked --all-targets --all-features -- -D warnings` 通过。
 - Web：Vitest 与多组 Rust 编译同时运行时有 3 项超时；按文件串行重跑 6 个文件、58 项全部通过；TypeScript 检查与生产构建通过。npm audit 报告 0 个已知漏洞，627 个包通过注册表签名验证。
 
 | 收件箱 | 添加账户 |

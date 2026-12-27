@@ -2,7 +2,7 @@
 
 妙邮（Meowmail）是一个自托管、多用户、多邮件账户的 Web 邮件客户端。后端使用 Rust、Axum、SeaORM 与 SQLite，前端使用 React 19 与 Vite。生产构建会把完整 Web 资源嵌入 Rust 可执行文件，运行时无需 Node.js 或独立静态文件服务器。
 
-`0.8.1` 支持多种收信协议、Google / Microsoft 邮箱授权、PST 只读预览和收件箱本地全文检索。邮件可以转为待办，在日历上查看截止日。[查看实测、截图与限制](docs/verification-0.8.1.md)。
+`0.8.2` 支持多种收信协议、Google / Microsoft 邮箱授权、PST 只读预览和收件箱本地全文检索。邮件可以转为待办，在日历上查看截止日。[查看实测、截图与限制](docs/verification-0.8.2.md)。
 
 **从旧版升级前**：停服备份整个数据目录和外置密钥（如有）。首次启动会为已有邮件建立 SQLite FTS5 索引，期间可能需要较长时间和额外磁盘空间。回退时需同时恢复旧版程序和升级前的备份。原 IMAP 账户不会自动开启全量同步。
 
@@ -124,11 +124,11 @@ OIDC 使用 Authorization Code、PKCE、state 与 nonce，并校验 ID Token 的
 正式版本同时发布 `linux/amd64` 与 `linux/arm64` 镜像：
 
 ```bash
-docker pull ghcr.io/ca-x/meowmail:0.8.1
-docker pull czyt/meowmail:0.8.1
+docker pull ghcr.io/ca-x/meowmail:0.8.2
+docker pull czyt/meowmail:0.8.2
 ```
 
-正式 tag 会生成 `v0.8.1`、`0.8.1`、`0.8`、`latest` 和 `sha-<commit>` 标签。下面以 GHCR 为例：
+正式 tag 会生成 `v0.8.2`、`0.8.2`、`0.8`、`latest` 和 `sha-<commit>` 标签。下面以 GHCR 为例：
 
 ```bash
 docker volume create meowmail-data
@@ -140,7 +140,7 @@ docker run --detach \
   --env MEOWMAIL_BOOTSTRAP_ADMIN_USERNAME=admin \
   --env MEOWMAIL_BOOTSTRAP_ADMIN_PASSWORD='请换成足够长的随机密码' \
   --volume meowmail-data:/data \
-  ghcr.io/ca-x/meowmail:0.8.1
+  ghcr.io/ca-x/meowmail:0.8.2
 ```
 
 本地构建可把最后一个镜像名换成 `meowmail:local`：
@@ -377,7 +377,7 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-推送 `v0.8.1` tag 后：
+推送 `v0.8.2` tag 后：
 
 - `.github/workflows/release.yml` 构建 Linux x86_64/aarch64、Windows x86_64、macOS x86_64/aarch64 压缩包，生成 `SHA256SUMS` 并发布 GitHub Release。
 - `.github/workflows/docker.yml` 构建 amd64/arm64 镜像，附带 provenance 与 SBOM，并同时发布到 `ghcr.io/ca-x/meowmail` 与 `czyt/meowmail`。
