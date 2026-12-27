@@ -18,7 +18,7 @@
     "@astryxdesign/theme-gothic": "0.2.0",
     "@astryxdesign/theme-matcha": "0.2.0",
     "@astryxdesign/theme-neutral": "0.2.0",
-    "@astryxdesign/theme-stone": "0.2.0",
+    "@astryxdesign/theme-stone": "0.7.35",
     "@astryxdesign/theme-y2k": "0.2.0",
     "@file-viewer/web-full": "^3.3.5",
     "@fullcalendar/core": "^6.1.21",
