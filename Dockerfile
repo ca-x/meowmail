@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 
-FROM node:26.12.1-bookworm-slim AS web-builder
+FROM node:26.15.1-bookworm-slim AS web-builder
 
 WORKDIR /src/web
 ENV NPM_CONFIG_REGISTRY=https://registry.npmjs.org/ \
