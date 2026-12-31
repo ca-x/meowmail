@@ -2,10 +2,11 @@ use std::{fmt::Debug, io, net::IpAddr, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use secrecy::ExposeSecret;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::TcpStream,
+    net::{TcpStream, lookup_host},
     time::timeout,
 };
 
@@ -26,7 +27,7 @@ pub async fn connect(
     let future = async {
         match proxy.kind {
             ProxyKind::Direct => {
-                let stream = TcpStream::connect((target_host, target_port))
+                let stream = dial(target_host, target_port)
                     .await
                     .with_context(|| format!("failed to connect to {target_host}:{target_port}"))?;
                 configure(&stream)?;
@@ -41,13 +42,51 @@ pub async fn connect(
         .map_err(|_| anyhow!("mail connection timed out"))?
 }
 
+async fn dial(host: &str, port: u16) -> io::Result<TcpStream> {
+    let mut addresses: Vec<_> = lookup_host((host, port)).await?.collect();
+    // Give the other IP family the second attempt, even with many AAAA records.
+    if let Some(first) = addresses.first()
+        && let Some(index) = addresses
+            .iter()
+            .position(|a| a.is_ipv4() != first.is_ipv4())
+    {
+        addresses[1..=index].rotate_right(1);
+    }
+    staggered_connect(addresses.into_iter().map(TcpStream::connect)).await
+}
+
+// A black-holed address must not consume the entire shared connect timeout.
+async fn staggered_connect<T>(
+    mut attempts: impl Iterator<Item = impl Future<Output = io::Result<T>>>,
+) -> io::Result<T> {
+    let mut pending = FuturesUnordered::new();
+    let first = attempts
+        .next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no mail server addresses"))?;
+    pending.push(first);
+    let mut attempts = attempts.peekable();
+    loop {
+        tokio::select! {
+            Some(result) = pending.next() => match result {
+                Ok(stream) => return Ok(stream),
+                Err(error) if pending.is_empty() && attempts.peek().is_none() => return Err(error),
+                Err(_) => (),
+            },
+            _ = tokio::time::sleep(Duration::from_millis(250)), if attempts.peek().is_some() => (),
+        }
+        if let Some(next) = attempts.next() {
+            pending.push(next);
+        }
+    }
+}
+
 async fn http_connect(
     target_host: &str,
     target_port: u16,
     proxy: &ProxyConfig,
 ) -> Result<BoxStream> {
     let (proxy_host, proxy_port) = proxy_endpoint(proxy)?;
-    let mut stream = TcpStream::connect((proxy_host, proxy_port))
+    let mut stream = dial(proxy_host, proxy_port)
         .await
         .context("failed to connect to HTTP proxy")?;
     configure(&stream)?;
@@ -89,7 +128,7 @@ async fn socks5_connect(
     proxy: &ProxyConfig,
 ) -> Result<BoxStream> {
     let (proxy_host, proxy_port) = proxy_endpoint(proxy)?;
-    let mut stream = TcpStream::connect((proxy_host, proxy_port))
+    let mut stream = dial(proxy_host, proxy_port)
         .await
         .context("failed to connect to SOCKS5 proxy")?;
     configure(&stream)?;
@@ -231,4 +270,31 @@ async fn read_until(stream: &mut TcpStream, delimiter: &[u8], limit: usize) -> R
         }
     }
     bail!("proxy response exceeded the size limit")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn stalled_first_address_does_not_block_fallback() {
+        let attempts = (0..2).map(|index| async move {
+            if index == 0 {
+                std::future::pending::<()>().await;
+            }
+            Ok(index)
+        });
+        let result = timeout(Duration::from_secs(2), staggered_connect(attempts))
+            .await
+            .unwrap();
+        assert_eq!(result.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn returns_error_when_all_addresses_fail() {
+        let attempts = (0..2)
+            .map(|_| async { Err::<(), _>(io::Error::from(io::ErrorKind::ConnectionRefused)) });
+        let error = staggered_connect(attempts).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
+    }
 }
