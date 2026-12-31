@@ -12,7 +12,7 @@ ammonia = "4.1.2"
 anyhow = "1.0.100"
 argon2 = { version = "0.5.3", features = ["std"] }
 async-trait = "0.1.89"
-async-imap = { version = "0.11.3", default-features = false, features = ["runtime-tokio"] }
+async-imap = { version = "0.12.0", default-features = false, features = ["runtime-tokio"] }
 axum = { version = "0.8.8", features = ["json", "macros"] }
 base64 = "0.23.0"
 chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
