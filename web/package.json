@@ -33,7 +33,7 @@
   },
   "devDependencies": {
     "@astryxdesign/cli": "0.2.0",
-    "@file-viewer/vite-plugin": "^3.3.5",
+    "@file-viewer/vite-plugin": "^3.4.3",
     "@playwright/test": "1.62.0",
     "@testing-library/jest-dom": "7.0.0",
     "@testing-library/react": "16.3.2",
